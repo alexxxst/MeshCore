@@ -26,7 +26,7 @@
 #define LORA_FREQ           868.856
 #define LORA_BW             62.5
 #define LORA_SF             7
-#define LORA_CR             6
+#define LORA_CR             7
 #define LORA_TX_POWER       22
 
 #define PATH_HASH_MODE      2   // bytes
