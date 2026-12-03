@@ -186,6 +186,20 @@ Variants that used to repeat the same `868.856 / 62.5 / SF7 / CR7` values no
 longer do so; they inherit them from `[arduino_base]` and only keep their
 board-specific overrides.
 
+## ESP32 CPU frequency
+
+`[esp32_base]` sets `ESP32_CPU_FREQ=80` for every ESP32 node build. 80 MHz is
+the practical minimum for WiFi and BLE; lower values make the wireless stack
+unreliable. A variant that needs more adds its own `-D` after the base flags,
+and the last definition wins. The T-Deck is the current example: it keeps
+160 MHz for its TFT UI.
+
+```ini
+build_flags =
+  ${esp32_base.build_flags}
+  -D ESP32_CPU_FREQ=160
+```
+
 ## Variant radio defaults
 
 The table below shows the effective values for variants that still need a

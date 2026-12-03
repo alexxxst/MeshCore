@@ -689,7 +689,7 @@ Refer to the node's manual for the correct settings to use.
 
 ---
 
-#### View or change this node's MCU power saving flag (Repeater, Room Server, Sensor)
+#### View or change this node's MCU power saving flag (Repeater)
 **Usage:**
 - `powersaving`
 - `powersaving on`
@@ -702,9 +702,11 @@ Refer to the node's manual for the correct settings to use.
 **Default:** `off`
 
 **Notes:**
-- nRF52: event-driven sleep; `powersaving on` replies `on - Immediate effect`.
-- ESP32 without a bridge: light sleep after the first 120 seconds; `powersaving on` replies `on - After 2 minutes`.
+- nRF52 repeater: event-driven sleep; `powersaving on` replies `on - Immediate effect`.
+- ESP32 repeater: light sleep after the first 120 seconds; `powersaving on` replies `on - After 2 minutes`. It wakes on LoRa packets, the display button (30 s sleep inhibit), UART0 console input (5 s sleep inhibit; the first characters are lost) and a 30 s periodic timer. Native USB CDC boards stay awake while a USB host is attached, because light sleep stops the USB console.
 - ESP32 bridge builds: `powersaving on` replies `Bridge not supported`.
+- Companion firmware does not expose this command. nRF52 companions sleep automatically; ESP32 companions do not enter light sleep.
+- Room server and sensor firmware store the flag, but their current main loop does not call `board.sleep()`, so it has no effect.
 - Unsupported boards reply `Board not supported`.
 
 ---
