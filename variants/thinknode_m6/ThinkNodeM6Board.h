@@ -65,12 +65,14 @@ public:
     return isSolarChargerActive() || isUsbPowered();
   }
 
-  void shutdownPeripherals() override {
-    NRF52Board::shutdownPeripherals();
+  void powerOff() override {
 
     // turn off all leds, sd_power_system_off will not do this for us
     #ifdef P_LORA_TX_LED
     digitalWrite(P_LORA_TX_LED, LOW);
     #endif
+
+    // power off board
+    NRF52Board::powerOff();
   }
 };

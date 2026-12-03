@@ -40,9 +40,7 @@ public:
     return "RAK WisMesh Tag";
   }
 
-  void shutdownPeripherals() override {
-    NRF52Board::shutdownPeripherals();
-
+  void powerOff() override {
     #ifdef BUZZER_EN
         digitalWrite(BUZZER_EN, LOW);
     #endif
@@ -70,5 +68,7 @@ public:
     // configure button press to wake up when in powered off state
     nrf_gpio_cfg_sense_input(digitalPinToInterrupt(BUTTON_PIN), NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
     #endif
+
+    NRF52Board::powerOff();
   }
 };

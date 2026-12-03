@@ -1,29 +1,5 @@
 #include "MyMesh.h"
 #include <algorithm>
-#include "helpers/radiolib/RXPowerSaving.h"
-
-static RxPowerSavingControl* getRxPowerSavingControl() {
-#ifdef WRAPPER_CLASS
-  return &radio_driver;
-#else
-  return nullptr;
-#endif
-}
-
-static void applyRxPowerSavingConfig(NodePrefs& prefs, uint8_t sf, float bw) {
-  RxPowerSavingControl* control = getRxPowerSavingControl();
-  normalizeRxPowerSavingConfig(&prefs.rxps, sf, bw, rxPowerSavingCaptureCost(control),
-                               rxPowerSavingTransition(control));
-  bool ok = control != nullptr
-      ? control->setRxPowerSaving(
-            prefs.rxps.enabled != 0, prefs.rxps.rx_us, prefs.rxps.sleep_us)
-      : prefs.rxps.enabled == 0;
-  MESH_DEBUG_PRINTLN("RX Power Saving: desired=%s, rx=%lu, sleep=%lu, %s",
-                     prefs.rxps.enabled ? "on" : "off",
-                     (unsigned long)prefs.rxps.rx_us,
-                     (unsigned long)prefs.rxps.sleep_us,
-                     ok ? "accepted" : "unsupported");
-}
 
 /* ------------------------------ Config -------------------------------- */
 
@@ -944,7 +920,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
                mesh::RTCClock &rtc, mesh::MeshTables &tables)
     : mesh::Mesh(radio, ms, rng, rtc, *new StaticPoolPacketManager(32), tables),
       region_map(key_store), temp_map(key_store),
-      _cli(board, rtc, sensors, region_map, acl, &_prefs, this, getRxPowerSavingControl()),
+      _cli(board, rtc, sensors, region_map, acl, &_prefs, this),
       telemetry(MAX_PACKET_PAYLOAD - 4),
       discover_limiter(4, 120),  // max 4 every 2 minutes
       anon_limiter(4, 180)   // max 4 every 3 minutes
@@ -1017,7 +993,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   _prefs.rx_boosted_gain = 1; // enabled by default;
 #endif
 #endif
-  _prefs.radio_fem_rxgain = 0; // PowerSaving and better signal
+  _prefs.radio_fem_rxgain = 1;
   _prefs.radio_fem_txgain = 0;
 
   pending_discover_tag = 0;
@@ -1025,13 +1001,6 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
 
   memset(default_scope.key, 0, sizeof(default_scope.key));
 
-  // PowerSaving defaults
-  _prefs.powersaving_enabled = 1;
-
-  // RXPS defaults - Balanced profile
-  _prefs.rxps.enabled = 1;
-  _prefs.rxps.level = 6;
-  _prefs.rxps.preamble = 16;
 }
 
 void MyMesh::begin(FILESYSTEM *fs) {
@@ -1119,7 +1088,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
   board.attachDynamicPrefs(_prefs.getCustom());
-  applyRxPowerSavingConfig(_prefs, _prefs.sf, _prefs.bw);
 
   updateAdvertTimer();
   updateFloodAdvertTimer();
@@ -1169,7 +1137,6 @@ bool MyMesh::applyRemoteRadioAndSave(const RemoteCommandRadioParams& params) {
   _prefs.cr = params.cr;
   bool ok = _cli.savePrefs(_fs);
   radio_driver.setParams(params.freq, params.bw, params.sf, params.cr);
-  applyRxPowerSavingConfig(_prefs, params.sf, params.bw);
   return ok;
 }
 
@@ -1625,14 +1592,12 @@ void MyMesh::loop() {
   if (set_radio_at && millisHasNowPassed(set_radio_at)) { // apply pending (temporary) radio params
     set_radio_at = 0;                                     // clear timer
     radio_driver.setParams(pending_freq, pending_bw, pending_sf, pending_cr);
-    applyRxPowerSavingConfig(_prefs, pending_sf, pending_bw);
     MESH_DEBUG_PRINTLN("Temp radio params");
   }
 
   if (revert_radio_at && millisHasNowPassed(revert_radio_at)) { // revert radio params to orig
     revert_radio_at = 0;                                        // clear timer
     radio_driver.setParams(_prefs.freq, _prefs.bw, _prefs.sf, _prefs.cr);
-    applyRxPowerSavingConfig(_prefs, _prefs.sf, _prefs.bw);
     MESH_DEBUG_PRINTLN("Radio params restored");
   }
 
@@ -1653,8 +1618,6 @@ bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
-  const RxPowerSavingControl* control = getRxPowerSavingControl();
-  if (control != nullptr && control->isRxPowerSavingCalibrationActive()) return true;
   if (remote_commands.hasPendingWork()) return true;
   return _mgr->getOutboundTotal() > 0;
 }

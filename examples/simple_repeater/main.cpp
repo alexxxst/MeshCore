@@ -102,22 +102,12 @@ void setup() {
   ethernet_command[0] = 0;
 #endif
 
-#if ENV_INCLUDE_GPS == 1
-  // Apply PowerSaving profile for GPS
-  if (sensors.getLocationProvider() != NULL) {
-    // GPS on and off duration in seconds
-    sensors.getLocationProvider()->setPowerSavingProfile(the_mesh.getNodePrefs()->powersaving_enabled, 600,
-                                                         86400); // Max 10 minutes, 1 day
-  }
-#endif
-
   sensors.begin();
 
   the_mesh.begin(fs);
 
 #ifdef DISPLAY_CLASS
-  // Added board for battery display
-  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION, &board);
+  ui_task.begin(the_mesh.getNodePrefs(), FIRMWARE_BUILD_DATE, FIRMWARE_VERSION);
 #endif
 
 #ifdef ETHERNET_ENABLED
@@ -228,8 +218,4 @@ void loop() {
 #endif
   }
 
-  if (the_mesh.getNodePrefs()->reboot_interval > 0 &&
-      the_mesh.millisHasNowPassed(the_mesh.getNodePrefs()->reboot_interval * 3600000)) {
-    board.reboot();
-  }
 }

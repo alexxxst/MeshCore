@@ -45,9 +45,7 @@ public:
     return "Minewsemi";
   }
 
-  void shutdownPeripherals() override {
-    NRF52Board::shutdownPeripherals();
-
+  void powerOff() override {
     #ifdef HAS_GPS
         digitalWrite(GPS_VRTC_EN, LOW);
         digitalWrite(GPS_RESET, LOW);
@@ -67,6 +65,7 @@ public:
     #ifdef BUTTON_PIN
     nrf_gpio_cfg_sense_input(digitalPinToInterrupt(BUTTON_PIN), NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
     #endif
+    NRF52Board::powerOff();
   }
 
   #if defined(P_LORA_TX_LED)

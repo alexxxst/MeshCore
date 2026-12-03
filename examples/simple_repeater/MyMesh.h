@@ -67,7 +67,7 @@ struct NeighbourInfo {
 #endif
 
 #ifndef FIRMWARE_VERSION
-  #define FIRMWARE_VERSION   "v1.18.0-bl-ps-ts"
+  #define FIRMWARE_VERSION   "v1.18.0-bl-ts"
 #endif
 
 #define FIRMWARE_ROLE "repeater"

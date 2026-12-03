@@ -29,7 +29,7 @@ public:
 
   void onBeforeTransmit(void) override;
   void onAfterTransmit(void) override;
-  void shutdownPeripherals() override;
+  void powerOff() override;
   uint16_t getBattMilliVolts() override;
   bool setAdcMultiplier(float multiplier) override {
     if (multiplier == 0.0f) {

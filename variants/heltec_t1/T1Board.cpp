@@ -97,10 +97,9 @@ void T1Board::variant_shutdown() {
   digitalWrite(PIN_BAT_CTL, !ADC_CTRL_ENABLED);
 }
 
-void T1Board::shutdownPeripherals() {
-  NRF52Board::shutdownPeripherals();
-
+void T1Board::powerOff() {
   variant_shutdown();
+  NRF52Board::powerOff();
 }
 
 const char* T1Board::getManufacturerName() const {

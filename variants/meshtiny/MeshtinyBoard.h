@@ -34,8 +34,7 @@ public:
 
   void reboot() override { NVIC_SystemReset(); }
 
-  void shutdownPeripherals() override {
-    NRF52Board::shutdownPeripherals();
+  void powerOff() override {
 
 #ifdef PIN_USER_BTN
     while (digitalRead(PIN_USER_BTN) == LOW) {
@@ -60,5 +59,8 @@ public:
 #ifdef PIN_USER_BTN
     nrf_gpio_cfg_sense_input(g_ADigitalPinMap[PIN_USER_BTN], NRF_GPIO_PIN_PULLUP, NRF_GPIO_PIN_SENSE_LOW);
 #endif
+
+    NRF52Board::powerOff();
   }
+
 };

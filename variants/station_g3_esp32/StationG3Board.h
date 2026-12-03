@@ -53,7 +53,7 @@ public:
     loRaFEMControl.setRxModeEnable();
   }
 
-  void shutdownPeripherals() override;
+  void powerOff() override;
 
   uint16_t getBattMilliVolts() override {
     return 0;

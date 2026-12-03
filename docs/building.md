@@ -51,11 +51,6 @@ sh build.sh build-firmware MTL_1_companion_radio_usb
 sh build.sh build-firmware MTL_1_companion_radio_wifi
 ```
 
-`build-iotthinks.sh` is an alternate convenience wrapper: it sets
-`FIRMWARE_VERSION=PowerSaving17.1.6` and calls `build.sh` for the wider
-IoTThinks PowerSaving target list (repeaters, room servers, companions and
-sensors). It uses the same artifact layout as `build.sh`.
-
 ### Selected companion set
 
 `build-companion-firmwares` builds these environments:

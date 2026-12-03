@@ -501,141 +501,6 @@ override it, see [Building Firmware](./building.md))
 
 ---
 
-#### View or change RX power saving
-**Usage:**
-- `get radio.rxps`
-- `set radio.rxps off`
-- `set radio.rxps on`
-- `set radio.rxps conservative`
-- `set radio.rxps balanced`
-- `set radio.rxps max`
-- `set radio.rxps max preamble <symbols>`
-- `set radio.rxps overdrive`
-- `set radio.rxps overdrive preamble <symbols>`
-- `set radio.rxps riskyWorkingMax`
-- `set radio.rxps riskyWorkingMax preamble <symbols>`
-- `set radio.rxps <level>`
-- `set radio.rxps level <level>`
-- `set radio.rxps level <level> preamble <symbols>`
-- `set radio.rxps <rx_us> <sleep_us>`
-
-**Parameters:**
-- `level`: `1-10`. Levels `1`-`8` are the guarded scale and are expressed in **symbols of the sender's preamble caught**: 15, 14, 13, 12, 11, 10, 9, 8 on the 16-symbol profile and 24, 20, 16, 14, 12, 10, 9, 8 on the 32-symbol one. Level `8` is named `max`. `9` (`overdrive`) and `10` (`riskyWorkingMax`) drop below the 8-symbol floor and outside the datasheet timer condition; only `10` is expected to lose packets.
-- `symbols`: `16` or `32` preamble symbols.
-- `rx_us`: receive-window duration in microseconds, `1000-30000000`.
-- `sleep_us`: radio sleep duration in microseconds, `1000-30000000`.
-
-**Factory-fresh default:** `balanced` (level 6, catches 10 symbols, preamble 16)
-on repeater and sensor firmware. Companion firmware always applies `balanced`
-and does not expose this text command. An existing `/prefs.json` keeps its saved
-value, including `off`; radios without RXPS support stay in continuous RX.
-
-**Profiles:**
-- `on` and `conservative`: level 3, catches 13 symbols, with a 16-symbol preamble.
-- `balanced`: level 6, catches 10 symbols, with a 16-symbol preamble.
-- `max`: level 8, catches the 8-symbol floor, the cheapest guarded setting that still works on both radio families, with a 16-symbol preamble.
-- `overdrive`: level 9, with a 16-symbol preamble. Outside the datasheet timer condition; see below.
-- `riskyWorkingMax`: level 10, with a 16-symbol preamble. The measured edge of what still works, and the only setting here that is expected to drop packets; see below.
-- Every named profile assumes a 16-symbol sender, which is the worst case a mixed network can present. At SF5-SF8 this is less economical than a numeric level, because a 32-symbol profile cannot catch a 16-symbol preamble. `max preamble 32`, `overdrive preamble 32`, and `riskyWorkingMax preamble 32` select the 32-symbol profile explicitly.
-- A numeric level, or `level <level>`, automatically uses 32 preamble symbols for SF5-SF8 and 16 for SF9-SF12.
-- `level <level> preamble <symbols>` explicitly fixes the preamble used in the calculation.
-- Explicit `rx_us sleep_us` values select manual timing (`level=0`).
-
-**How the timings are derived:**
-
-```text
-sleep  = (preamble - caught symbols) symbols
-listen = whatever the duty-cycle timer condition needs at that sleep
-```
-
-The capture cost - 6 symbols on SX126x, 8 on LR11x0, both measured on the bench -
-no longer enters this arithmetic; it is only a validation, since a level that
-catches fewer symbols than the radio needs to latch is rejected. That is why the
-same level produces the same periods on either family. The listen window is not
-a free parameter:
-it follows from the timer condition below. Three constraints are applied on top,
-all of them measured rather than assumed:
-
-- **Sleep floor.** The driver subtracts the sleep-to-RX transition (`tcxoDelay + 1000 us`) from the requested sleep before writing the register. Below that the arm call fails outright; just above it the SX1262 arms with no error and then detects no preambles at all. Levels whose own sleep falls under the floor are raised to it, and collapse onto the same timing as a result. If even the floor would break preamble capture - a short symbol leaves no room between the two - the level is rejected with `ERROR: RXPS does not fit this SF/BW with preamble <n>` rather than silently falling back to continuous RX.
-- **Timer condition.** Semtech requires `Tpreamble + Theader <= 2 * rxPeriod + sleepPeriod`, because the radio restarts its receive timer with that value when it detects a preamble. Guarded levels `1`-`8` satisfy it; `overdrive` and `riskyWorkingMax` deliberately do not. When it is broken, an SX1262 usually still receives normally, but isolated `rxPeriod` register values one tick wide lose most of the packets they have already latched, and nothing in the value predicts which. LR11x0 has always enforced an equivalent rule in its driver.
-- **Register granularity.** Both radio families program the duty cycle in 15.625 us ticks and truncate on the way in, so the reported periods are snapped to whole ticks and are the ones the hardware actually runs.
-
-**`overdrive` (level 9):**
-
-`overdrive` is the geometry that predates the timer condition being enforced: an
-8-symbol receive window with the sleep at the capture limit. It breaks the
-condition deliberately, in exchange for the lowest duty cycle available. The
-name is meant in the overclocking sense - measured to work, outside the vendor's
-stated envelope - rather than as a warning that it drops packets. It does not.
-
-| Assumed sender preamble | `overdrive` | Level 10 | Saving |
-|---|---|---|---|
-| 32 symbols | 23.5% | 27.5% (SF8) - 33.4% (SF6) | 4.0 - 9.9 pp |
-| 16 symbols | 44.4% | 49.7% (SF8) - 56.6% (SF6) | 5.3 - 12.2 pp |
-
-Both figures are dimensionless in symbols, so they hold at any spreading factor.
-The sleep floor and tick rounding still apply, and the receive window is moved
-one tick if it lands on a register value measured to misbehave. That list of
-values is not exhaustive, which is the whole of the residual risk: levels
-`1`-`8` are safe on any register value, `overdrive` is safe on every value that
-has been measured. It is a text-CLI setting only and is never selected by
-companion firmware.
-
-**`riskyWorkingMax` (level 10):**
-
-The end of the road: the profile extrapolated past `overdrive` until packet
-delivery started to fall, then stepped back to the last setting that still held. The
-sleep goes past the capture budget on purpose, so a preamble sometimes arrives
-while the radio is asleep - which is exactly why delivery falls. Measured at SF8
-with an LR1110 receiver witnessing every transmission on the same link:
-
-| Assumed sender preamble | Delivery | Sleep share | vs `overdrive` |
-|---|---|---|---|
-| 32 symbols | 196/200 (98.0%) | 79.3% | +2.8 pp sleep, -2.0 pp delivery |
-| 16 symbols | 197/200 (98.5%) | 56.4% | +0.9 pp sleep, -1.0 pp delivery |
-
-`overdrive` on the same link and in the same run read 200/200 and 199/200. So
-this level buys a little sleep and pays for it in packets, which is the whole
-trade and the reason the name is what it is. The command is case-sensitive and
-has no short form. On a mesh that relies on retries the cost may be acceptable;
-on a link that matters it is not.
-
-Level-based settings are recalculated after SF or bandwidth changes. Manual timings are not recalculated. Settings are persisted in `/prefs.json`. Companion firmware does not expose this text command and applies its fixed `balanced` profile (level 6, catches 10 symbols, preamble 16) at startup and after radio-parameter changes.
-
-`set radio.rxps` echoes the timings it applied, so the periods the radio really
-runs are visible immediately:
-
-```text
-OK - on,level=9(overdrive),preamble=16,rx=32782,sleep=40954
-OK - on,level=10,preamble=32,rx=40375,sleep=106500
-OK - on,level=5,preamble=16,rx=49485,sleep=22750
-```
-
-`get radio.rxps` reports:
-
-```text
-desired=<on|off>,effective=<armed|continuous>,supported=<yes|no>,
-level=<0-10>[(overdrive)|(riskyWorkingMax)][,catch=<symbols>],preamble=<0|16|32>,rx=<us>,sleep=<us>,
-err=<RadioLib error>,fail=<count>[,erx=<us>,eslp=<us>]
-```
-
-- `desired` is the saved user setting.
-- `level=9(overdrive)` and `level=10(riskyWorkingMax)` mark profiles that run outside the datasheet timer condition. Any other level is guarded.
-- `catch` is how many symbols of a sender's preamble the node actually catches, and appears only for guarded levels. It is not simply the number the level asks for: the sleep floor can shorten the sleep further, and at SF6 with a 16-symbol profile that collapses levels 1-6 onto the same point. Reporting the requested value there would be a lie, so the effective one is reported instead.
-- `effective=armed` means receive duty-cycle is active.
-- `effective=continuous` means RXPS is disabled, unsupported, or the last arm attempt fell back to continuous RX.
-- `fail` counts failed arm operations; each one falls back to continuous RX. `clear stats` resets both this total and the consecutive-failure backoff, granting three fresh arm attempts.
-- `erx` and `eslp` appear only when the driver had to clamp the requested periods, and report the effective periods after driver clamping. On LR1110 the RX window is stretched when `2*rx + sleep` would not cover the extended period Semtech requires, so the real duty cycle can be less economical than `rx`/`sleep` suggest.
-- RXPS is currently supported by the SX1262 and LR1110 wrappers. Other radios remain in continuous RX and reject attempts to enable RXPS.
-- There is intentionally no RXPS watchdog, watchdog command, or periodic recovery. Recovery is limited to the immediate continuous-RX fallback after an arm error. After 3 consecutive arm failures the node stops retrying on every RX restart and stays in continuous RX until the RXPS configuration is set again or `clear stats` grants a fresh set of attempts.
-- On boards with a host-controlled RXEN pin, the RF switch is held in receive mode for the whole duty cycle (otherwise the node would be deaf). An external LNA on that pin therefore stays biased during the sleep windows, so the real power saving is smaller than the `rx`/`sleep` ratio implies.
-
-See [Power Saving](./power_saving.md) for MCU sleep, GPS scheduling and deep sleep,
-which are separate from `radio.rxps`.
-
----
-
-
 ### System
 
 #### View or change this node's name
@@ -784,34 +649,13 @@ which are separate from `radio.rxps`.
 - `on`: enable power saving
 - `off`: disable power saving
 
-**Default:** `on` for fresh installs of repeater, room server, sensor and
-companion firmware; an existing `/prefs.json` keeps its saved value. Companion
-firmware uses the same preference internally but does not expose this text
-command.
+**Default:** `off`
 
 **Notes:**
 - nRF52: event-driven sleep; `powersaving on` replies `on - Immediate effect`.
 - ESP32 without a bridge: light sleep after the first 120 seconds; `powersaving on` replies `on - After 2 minutes`.
 - ESP32 bridge builds: `powersaving on` replies `Bridge not supported`.
 - Unsupported boards reply `Board not supported`.
-
-See [Power Saving](./power_saving.md) for the full behaviour, including GPS
-scheduling, deep sleep and clock retention.
-
----
-
-#### View or set reboot interval (Repeater and Sensor)
-**Usage:**
-- `get reboot.interval`
-- `set reboot.interval <hours>`
-
-**Parameters:** 
-- `hours`: 0-255. 0 is disabled
-
-**Default:** `0` (disabled)
-
-**Note:** The setting is accepted by the common CLI, but only repeater and
-sensor firmware act on it.
 
 ---
 
@@ -1399,20 +1243,13 @@ region save
 
 **Default:** `off`
 
-**Note:** `gps on` replies `ok`, or `on (powersaving)` when power saving is
-enabled. `gps off` replies `ok`. `gps sync` schedules a sync and replies
-`scheduled`; if the GPS is in a power-saving sleep window, it wakes it.
+**Note:** `gps on` and `gps off` reply `ok`, or `gps toggle not found` when no
+GPS provider supports the toggle.
 
 **Output format:**
 - No provider: `Can't find GPS`.
-- Normal mode, GPS disabled: `off, powered` or `off, unpowered`.
-- Normal mode, GPS enabled: `on, powered|unpowered, fix|no fix, <sat count> sats`.
-- Power saving mode, GPS enabled: adds `sleep in <h>h <m>m` while awake or
-  `wake in <h>h <m>m` while asleep, plus `last sync: <HH:MM - D/M/YYYY UTC>` or
-  `last sync: none`. For example:
-  `on, powered (powersaving, sleep in 0h 7m), fix, 8 sats, last sync: 12:34 - 16/11/2026 UTC`
-
-See [Power Saving](./power_saving.md) for the GPS on/off schedule.
+- GPS off: `off`.
+- GPS on: `on, active|deactivated, fix|no fix, <sat count> sats`.
 
 ---
 
@@ -1475,9 +1312,8 @@ checksum results), `na` (NMEA age), `sat`, `fix`, `fa` (fix age), `bc` and
 - `value`: The value to set the sensor to
 
 **GPS read interval:** `sensor set gps_interval <seconds>` changes how often
-GPS data is read while the GPS is awake. Values above 0 are used as-is; `0`
-falls back to 1 second. The default is 1 second. This does not change the GPS
-on/off schedule used by power saving; see [Power Saving](./power_saving.md).
+GPS data is read. Values above 0 are used as-is; `0` falls back to 1 second.
+The default is 1 second.
 
 ---
 

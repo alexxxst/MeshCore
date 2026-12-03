@@ -46,11 +46,11 @@ public:
     return "Heltec T114";
   }
 
-  void shutdownPeripherals() override {
-    NRF52Board::shutdownPeripherals();
-
+  void powerOff() override {
 #ifdef LED_PIN
     digitalWrite(LED_PIN, HIGH);
 #endif
+
+    NRF52Board::powerOff();
   }
 };
