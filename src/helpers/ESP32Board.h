@@ -87,6 +87,22 @@ public:
       return;
     }
 
+#if defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT == 1
+    // Light sleep stops the USB CDC peripheral. Keep the console alive while a
+    // host is attached; on battery the port is gone and sleep works normally.
+  #if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE == 1
+    if (Serial.isPlugged()) {
+      delay(1);
+      return;
+    }
+  #else
+    if (Serial) {
+      delay(1);
+      return;
+    }
+  #endif
+#endif
+
     // Set GPIO wakeup
     gpio_num_t wakeupPin = (gpio_num_t)getIRQGpio();    
     if (wakeupPin == GPIO_NUM_NC) {  // no radio IRQ pin to wake on
