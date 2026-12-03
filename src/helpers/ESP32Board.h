@@ -14,13 +14,17 @@
 #include <Wire.h>
 #include "soc/rtc.h"
 #include "esp_system.h"
+#include "esp_sleep.h"
 #include <driver/rtc_io.h>
+#include <driver/uart.h>
 #include <helpers/KeyValueStore.h>
+#include <helpers/SleepWindow.h>
 
 class ESP32Board : public mesh::MainBoard {
 protected:
   uint8_t startup_reason;
   bool inhibit_sleep = false;
+  uint32_t inhibit_sleep_until = 0;
   static inline portMUX_TYPE sleepMux = portMUX_INITIALIZER_UNLOCKED;
 
 public:
@@ -76,9 +80,9 @@ public:
 #endif
 
   void sleep(uint32_t secs) override {
-    // Skip if not allow to sleep
-    if (inhibit_sleep) {
-      delay(1); // Give MCU to OTA to run
+    // Skip if not allowed to sleep
+    if (inhibit_sleep || sleepInhibitActive(millis(), inhibit_sleep_until)) {
+      delay(1); // Give MCU to OTA / UI / console to run
       return;
     }
 
@@ -92,6 +96,8 @@ public:
     // Configure timer wakeup
     if (secs > 0) {
       esp_sleep_enable_timer_wakeup(secs * 1000000ULL); // Wake up periodically to do scheduled jobs
+    } else {
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     }
 
     // Disable CPU interrupt servicing
@@ -107,6 +113,17 @@ public:
     // Configure GPIO wakeup
     esp_sleep_enable_gpio_wakeup();
     gpio_wakeup_enable((gpio_num_t)wakeupPin, GPIO_INTR_HIGH_LEVEL); // Wake up when receiving a LoRa packet
+#if defined(PIN_USER_BTN) && (PIN_USER_BTN >= 0) && defined(DISPLAY_CLASS)
+    gpio_wakeup_enable((gpio_num_t)PIN_USER_BTN,
+      USER_BTN_PRESSED == LOW ? GPIO_INTR_LOW_LEVEL : GPIO_INTR_HIGH_LEVEL); // Wake up on button press
+#endif
+
+#if !defined(ARDUINO_USB_CDC_ON_BOOT) || ARDUINO_USB_CDC_ON_BOOT == 0
+    // UART console: a key press wakes the node. The first bytes are lost, so
+    // hold sleep off briefly after the wake to let the user finish a command.
+    esp_sleep_enable_uart_wakeup(0);
+    uart_set_wakeup_threshold(UART_NUM_0, 3);
+#endif
 
     // MCU enters light sleep
     esp_light_sleep_start();
@@ -114,6 +131,20 @@ public:
     // Avoid ISR flood during wakeup due to HIGH LEVEL interrupt
     gpio_wakeup_disable(wakeupPin);
     gpio_set_intr_type(wakeupPin, GPIO_INTR_POSEDGE);
+#if !defined(ARDUINO_USB_CDC_ON_BOOT) || ARDUINO_USB_CDC_ON_BOOT == 0
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_UART);
+    if (cause == ESP_SLEEP_WAKEUP_UART) {
+      inhibit_sleep_until = millis() + 5000; // let the user finish the command
+    }
+#endif
+#if defined(PIN_USER_BTN) && (PIN_USER_BTN >= 0) && defined(DISPLAY_CLASS)
+    gpio_wakeup_disable((gpio_num_t)PIN_USER_BTN);
+    gpio_set_intr_type((gpio_num_t)PIN_USER_BTN, GPIO_INTR_POSEDGE);
+    if (digitalRead(PIN_USER_BTN) == USER_BTN_PRESSED) {
+      inhibit_sleep_until = millis() + 30000; // leave the screen on long enough to use it
+    }
+#endif
 
     // Enable CPU interrupt servicing
     portEXIT_CRITICAL(&sleepMux);
