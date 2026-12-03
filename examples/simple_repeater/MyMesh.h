@@ -5,14 +5,7 @@
 #include <RTClib.h>
 #include <target.h>
 
-#if defined(NRF52_PLATFORM) || defined(STM32_PLATFORM)
-  #include <InternalFileSystem.h>
-#elif defined(RP2040_PLATFORM)
-  #include <LittleFS.h>
-#elif defined(ESP32)
-  #include <SPIFFS.h>
-  using File = fs::File;
-#endif
+#include "FsCompat.h"
 
 #ifdef WITH_RS232_BRIDGE
 #include "helpers/bridges/RS232Bridge.h"
@@ -36,6 +29,9 @@
 #include <helpers/RegionMap.h>
 #include <helpers/RoutingPolicy.h>
 #include "RateLimiter.h"
+#include "TimeSyncModule.h"
+#include "FilterModule.h"
+#include "RemoteCommandModule.h"
 
 #ifdef WITH_BRIDGE
 extern AbstractBridge* bridge;
@@ -67,11 +63,11 @@ struct NeighbourInfo {
 };
 
 #ifndef FIRMWARE_BUILD_DATE
-  #define FIRMWARE_BUILD_DATE   "15 Oct 2026"
+  #define FIRMWARE_BUILD_DATE   "23 Oct 2026"
 #endif
 
 #ifndef FIRMWARE_VERSION
-  #define FIRMWARE_VERSION   "v1.18.0"
+  #define FIRMWARE_VERSION   "v1.18.0-bl-ps-ts"
 #endif
 
 #define FIRMWARE_ROLE "repeater"
@@ -87,6 +83,9 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   NodePrefs _prefs;
   ClientACL  acl;
   CommonCLI _cli;
+  FilterModule filters;
+  TimeSyncModule time_sync;
+  RemoteCommandModule remote_commands;
   uint8_t reply_data[MAX_PACKET_PAYLOAD];
   uint8_t reply_path[MAX_PATH_SIZE];
   uint8_t reply_path_len;
@@ -123,6 +122,8 @@ class MyMesh : public mesh::Mesh, public CommonCLICallbacks {
   uint8_t handleAnonClockReq(const mesh::Identity& sender, uint32_t sender_timestamp, const uint8_t* data);
   int handleRequest(ClientInfo* sender, uint32_t sender_timestamp, uint8_t* payload, size_t payload_len);
   mesh::Packet* createSelfAdvert();
+
+  int resolveNeighbourKey(const uint8_t* prefix, size_t len, uint8_t* full_key) const;
 
   File openAppend(const char* fname);
   bool isLooped(const mesh::Packet* packet, const uint8_t max_counters[]);
@@ -165,6 +166,10 @@ protected:
 
   mesh::DispatcherAction onRecvPacket(mesh::Packet* pkt) override;
 
+  // Flood pre-dispatch veto (invoked by base Mesh): return true when the packet
+  // should NOT be processed at all (path/channel blacklist).
+  bool filterRecvFloodPacket(mesh::Packet* pkt) override;
+
   void onAnonDataRecv(mesh::Packet* packet, const uint8_t* secret, const mesh::Identity& sender, uint8_t* data, size_t len) override;
   int searchPeersByHash(const uint8_t* hash) override;
   void getPeerSharedSecret(uint8_t* dest_secret, int peer_idx) override;
@@ -172,6 +177,8 @@ protected:
   void onPeerDataRecv(mesh::Packet* packet, uint8_t type, int sender_idx, const uint8_t* secret, uint8_t* data, size_t len) override;
   bool onPeerPathRecv(mesh::Packet* packet, int sender_idx, const uint8_t* secret, uint8_t* path, uint8_t path_len, uint8_t extra_type, uint8_t* extra, uint8_t extra_len) override;
   void onControlDataRecv(mesh::Packet* packet) override;
+  int searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[], int max_matches) override;
+  void onGroupDataRecv(mesh::Packet* packet, uint8_t type, const mesh::GroupChannel& channel, uint8_t* data, size_t len) override;
 
   void sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, uint8_t path_hash_size);
 
@@ -179,7 +186,7 @@ public:
   MyMesh(mesh::MainBoard& board, mesh::Radio& radio, mesh::MillisecondClock& ms, mesh::RNG& rng, mesh::RTCClock& rtc, mesh::MeshTables& tables);
 
   void begin(FILESYSTEM* fs);
-  void sendNodeDiscoverReq();
+  uint32_t sendNodeDiscoverReq();
   const char* getFirmwareVer() override { return FIRMWARE_VERSION; }
   const char* getBuildDate() override { return FIRMWARE_BUILD_DATE; }
   const char* getRole() override { return FIRMWARE_ROLE; }
@@ -194,6 +201,23 @@ public:
   void savePrefs() override {
     _cli.savePrefs(_fs);
   }
+
+  uint32_t getNowMillis() { return _ms->getMillis(); }
+  int getOutboundTotal() const { return _mgr->getOutboundTotal(); }
+  bool isTempRadioActive() const { return set_radio_at != 0 || revert_radio_at != 0; }
+  RemoteCommandRadioParams getRemoteRadioParams() const;
+  bool applyRemoteRadioAndSave(const RemoteCommandRadioParams& params);
+  int8_t getTxPowerPref() const { return _prefs.tx_power_dbm; }
+  void applyTxPowerRuntime(int8_t dbm) { radio_driver.setTxPower(dbm); }
+  bool commitTxPower(int8_t dbm) {
+    _prefs.tx_power_dbm = dbm;
+    return _cli.savePrefs(_fs);
+  }
+  void executeRemoteCommand(char* command, char* reply, size_t reply_sz) {
+    (void)reply_sz;
+    handleCommand(0, NULL, command, reply);
+  }
+  void rebootNode() { board.reboot(); }
 
   void sendFloodScoped(const TransportKey& scope, mesh::Packet* pkt, uint32_t delay_millis, uint8_t path_hash_size);
 
@@ -226,7 +250,8 @@ public:
   void saveIdentity(const mesh::LocalIdentity& new_id) override;
   void clearStats() override;
 
-  void handleCommand(uint32_t sender_timestamp, char* command, char* reply);
+  // Outpath PR
+  void handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char* command, char* reply);
   void loop();
 
 #if defined(WITH_BRIDGE)

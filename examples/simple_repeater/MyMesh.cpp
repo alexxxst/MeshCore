@@ -33,6 +33,10 @@
   #define ADMIN_PASSWORD "password"
 #endif
 
+#ifndef REPEATER_GUEST_PASSWORD
+  #define REPEATER_GUEST_PASSWORD ""
+#endif
+
 #ifndef SERVER_RESPONSE_DELAY
   #define SERVER_RESPONSE_DELAY 300
 #endif
@@ -42,6 +46,9 @@
 #endif
 
 #define FIRMWARE_VER_LEVEL       2
+
+#define PATH_BLACKLIST_FILE  "/path_bl"
+#define CHAN_BLACKLIST_FILE   "/chan_bl"
 
 #define REQ_TYPE_GET_STATUS         0x01 // same as _GET_STATS
 #define REQ_TYPE_KEEP_ALIVE         0x02
@@ -433,6 +440,9 @@ void MyMesh::sendFloodReply(mesh::Packet* packet, unsigned long delay_millis, ui
 
 bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
   if (_prefs.disable_fwd) return false;
+  // Flood packets are dropped on receive; a direct-routed group packet never reaches
+  // that hook, so stop it here when this node would relay it.
+  if (packet->isRouteDirect() && filters.vetoForwardDirect(packet)) return false;
   if (packet->isRouteFlood()
       && mesh::isFloodHopLimitExceeded(packet, _prefs.flood_max, _prefs.flood_max_unscoped, _prefs.flood_max_advert)) {
     return false;
@@ -455,6 +465,9 @@ bool MyMesh::allowPacketForward(const mesh::Packet *packet) {
       return false;
     }
   }
+  // Advert jail: checked when forwarding rather than on receive, so only adverts
+  // with a valid signature and only the first copy of each count as strikes.
+  if (packet->isRouteFlood() && filters.vetoForwardAdvert(packet, (uint32_t)millis())) return false;
   return true;
 }
 
@@ -477,6 +490,7 @@ void MyMesh::logRxRaw(float snr, float rssi, const uint8_t raw[], int len) {
 }
 
 void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
+  remote_commands.onPacketReceived();
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 1) {
     bridge.sendPacket(pkt);
@@ -503,6 +517,7 @@ void MyMesh::logRx(mesh::Packet *pkt, int len, float score) {
 }
 
 void MyMesh::logTx(mesh::Packet *pkt, int len) {
+  remote_commands.onPacketTransmitted(pkt);
 #ifdef WITH_BRIDGE
   if (_prefs.bridge_pkt_src == 0) {
     bridge.sendPacket(pkt);
@@ -566,6 +581,12 @@ mesh::DispatcherAction MyMesh::onRecvPacket(mesh::Packet* pkt) {
     recv_pkt_region = NULL;
   }
   return Mesh::onRecvPacket(pkt);
+}
+
+// Flood pre-dispatch veto invoked by the base Mesh (see Mesh.h): returning true
+// means the packet is NOT processed at all (no local delivery, no retransmission).
+bool MyMesh::filterRecvFloodPacket(mesh::Packet* pkt) {
+  return filters.vetoRecvFlood(pkt);
 }
 
 void MyMesh::onAnonDataRecv(mesh::Packet *packet, const uint8_t *secret, const mesh::Identity &sender,
@@ -651,6 +672,12 @@ void MyMesh::onAdvertRecv(mesh::Packet *packet, const mesh::Identity &id, uint32
                           const uint8_t *app_data, size_t app_data_len) {
   mesh::Mesh::onAdvertRecv(packet, id, timestamp, app_data, app_data_len); // chain to super impl
 
+  // advert from a trusted repeater? then it may move our clock forward (done before the neighbour update,
+  // so the neighbour's 'heard' time is already on the corrected clock)
+  time_sync.onAdvert(id, packet, timestamp, isShare(packet),
+                     _radio->getEstAirtimeFor(packet->getRawLength()),
+                     _ms->getMillis(), *getRTCClock());
+
   // if this a zero hop advert (and not via 'Share'), add it to neighbours
   if (packet->getPathHashCount() == 0 && !isShare(packet)) {
     AdvertDataParser parser(app_data, app_data_len);
@@ -689,7 +716,8 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
         mesh::Packet *reply =
             createDatagram(PAYLOAD_TYPE_RESPONSE, client->id, secret, reply_data, reply_len);
         if (reply) {
-          if (client->out_path_len != OUT_PATH_UNKNOWN) { // we have an out_path, so send DIRECT
+          // Outpath PR
+          if (mesh::Packet::isValidPathLen(client->out_path_len)) { // we have an out_path, so send DIRECT
             sendDirect(reply, client->out_path, client->out_path_len, SERVER_RESPONSE_DELAY);
           } else {
             sendFloodReply(reply, SERVER_RESPONSE_DELAY, packet->getPathHashSize());
@@ -722,10 +750,12 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
         mesh::Packet *ack = createAck(ack_hash);
         if (ack) {
-          if (client->out_path_len == OUT_PATH_UNKNOWN) {
-            sendFloodReply(ack, TXT_ACK_DELAY, packet->getPathHashSize());
-          } else {
+          // Outpath PR
+          if (mesh::Packet::isValidPathLen(client->out_path_len)) {
             sendDirect(ack, client->out_path, client->out_path_len, TXT_ACK_DELAY);
+          } else {
+            // Outpath PR
+            sendFloodReply(ack, TXT_ACK_DELAY, packet->getPathHashSize());
           }
         }
       }
@@ -736,7 +766,8 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
       if (is_retry) {
         *reply = 0;
       } else {
-        handleCommand(sender_timestamp, command, reply);
+        // Outpath PR
+        handleCommand(sender_timestamp, client, command, reply);
       }
       int text_len = strlen(reply);
       if (text_len > 0) {
@@ -750,10 +781,12 @@ void MyMesh::onPeerDataRecv(mesh::Packet *packet, uint8_t type, int sender_idx, 
 
         auto reply = createDatagram(PAYLOAD_TYPE_TXT_MSG, client->id, secret, temp, 5 + text_len);
         if (reply) {
-          if (client->out_path_len == OUT_PATH_UNKNOWN) {
-            sendFloodReply(reply, CLI_REPLY_DELAY_MILLIS, packet->getPathHashSize());
-          } else {
+          // Outpath PR
+          if (mesh::Packet::isValidPathLen(client->out_path_len)) {
             sendDirect(reply, client->out_path, client->out_path_len, CLI_REPLY_DELAY_MILLIS);
+          } else {
+            // Outpath PR
+            sendFloodReply(reply, CLI_REPLY_DELAY_MILLIS, packet->getPathHashSize());
           }
         }
       }
@@ -772,8 +805,11 @@ bool MyMesh::onPeerPathRecv(mesh::Packet *packet, int sender_idx, const uint8_t 
     MESH_DEBUG_PRINTLN("PATH to client, path_len=%d", (uint32_t)path_len);
     auto client = acl.getClientByIdx(i);
 
+    // Outpath PR
     // store a copy of path, for sendDirect()
-    client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len);
+    if (client->out_path_len != OUT_PATH_FORCE_FLOOD) {
+      client->out_path_len = mesh::Packet::copyPath(client->out_path, path, path_len);
+    }
     client->last_activity = getRTCClock()->getCurrentTime();
   } else {
     MESH_DEBUG_PRINTLN("onPeerPathRecv: invalid peer idx: %d", i);
@@ -831,6 +867,7 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
     }
     uint32_t tag;
     memcpy(&tag, &packet->payload[2], 4);
+    remote_commands.onDiscoverResponse(tag);
     if (tag != pending_discover_tag) {
       return;
     }
@@ -843,12 +880,27 @@ void MyMesh::onControlDataRecv(mesh::Packet* packet) {
   }
 }
 
-void MyMesh::sendNodeDiscoverReq() {
+int MyMesh::searchChannelsByHash(const uint8_t* hash, mesh::GroupChannel channels[],
+                                 int max_matches) {
+  return remote_commands.searchChannelsByHash(hash, channels, max_matches);
+}
+
+void MyMesh::onGroupDataRecv(mesh::Packet* packet, uint8_t type,
+                             const mesh::GroupChannel& channel, uint8_t* data,
+                             size_t len) {
+  if (type == PAYLOAD_TYPE_GRP_DATA) {
+    remote_commands.onGroupData(packet, channel, data, len);
+  }
+}
+
+uint32_t MyMesh::sendNodeDiscoverReq() {
   uint8_t data[10];
   data[0] = CTL_TYPE_NODE_DISCOVER_REQ; // prefix_only=0
   data[1] = (1 << ADV_TYPE_REPEATER);
   getRNG()->random(&data[2], 4); // tag
   memcpy(&pending_discover_tag, &data[2], 4);
+  if (pending_discover_tag == 0) pending_discover_tag = 1;
+  memcpy(&data[2], &pending_discover_tag, 4);
   pending_discover_until = futureMillis(60000);
   uint32_t since = 0;
   memcpy(&data[6], &since, 4);
@@ -856,7 +908,12 @@ void MyMesh::sendNodeDiscoverReq() {
   auto pkt = createControlData(data, sizeof(data));
   if (pkt) {
     sendZeroHop(pkt);
+  } else {
+    pending_discover_tag = 0;
+    pending_discover_until = 0;
+    return 0;
   }
+  return pending_discover_tag;
 }
 
 MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondClock &ms, mesh::RNG &rng,
@@ -887,28 +944,31 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   memset(neighbours, 0, sizeof(neighbours));
 #endif
 
-  // defaults
+  // defaults for NEW installs (an existing /prefs.json overrides these)
   _prefs.airtime_factor = 1.0;
-  _prefs.rx_delay_base = 0.0f;   // turn off by default, was 10.0;
-  _prefs.tx_delay_factor = 0.5f; // was 0.25f
-  _prefs.direct_tx_delay_factor = 0.3f; // was 0.2
+  _prefs.rx_delay_base = 3.0f;
+  _prefs.tx_delay_factor = 2.0f;
+  _prefs.direct_tx_delay_factor = 1.0f;
   StrHelper::strncpy(_prefs.node_name, ADVERT_NAME, sizeof(_prefs.node_name));
   _prefs.node_lat = ADVERT_LAT;
   _prefs.node_lon = ADVERT_LON;
   StrHelper::strncpy(_prefs.password, ADMIN_PASSWORD, sizeof(_prefs.password));
+  StrHelper::strncpy(_prefs.guest_password, REPEATER_GUEST_PASSWORD, sizeof(_prefs.guest_password));
   _prefs.freq = LORA_FREQ;
   _prefs.sf = LORA_SF;
   _prefs.bw = LORA_BW;
   _prefs.cr = LORA_CR;
   _prefs.tx_power_dbm = LORA_TX_POWER;
-  _prefs.advert_interval = 1;        // default to 2 minutes for NEW installs
-  _prefs.flood_advert_interval = 47; // 47 hours
+  _prefs.advert_interval = 120;      // stored as minutes/2 => 240 minutes
+  _prefs.flood_advert_interval = 24; // 24 hours
   _prefs.flood_max = 64;
   _prefs.flood_max_unscoped = 64;
   _prefs.flood_max_advert = 8;
   _prefs.interference_threshold = 0; // disabled
-  _prefs.cad_enabled = 0;            // hardware CAD before TX (off by default; 'set cad on')
-  _prefs.loop_detect = LOOP_DETECT_MINIMAL;
+  _prefs.cad_enabled = 1;            // hardware CAD before TX
+  _prefs.agc_reset_interval = 60;    // stored as secs/4 => 240 seconds
+  _prefs.path_hash_mode = 1;         // 2-byte path hash for this repeater's adverts
+  _prefs.loop_detect = LOOP_DETECT_STRICT;
 
   // bridge defaults
   _prefs.bridge_enabled = 1;    // enabled
@@ -940,6 +1000,7 @@ MyMesh::MyMesh(mesh::MainBoard &board, mesh::Radio &radio, mesh::MillisecondCloc
   pending_discover_until = 0;
 
   memset(default_scope.key, 0, sizeof(default_scope.key));
+
 }
 
 void MyMesh::begin(FILESYSTEM *fs) {
@@ -948,8 +1009,51 @@ void MyMesh::begin(FILESYSTEM *fs) {
   // load persisted prefs
   _cli.loadPrefs(_fs);
   acl.load(_fs, self_id);
+
+  TimeSyncModuleContext ts_ctx;
+  ts_ctx.self_pub_key = self_id.pub_key;
+  ts_ctx.resolver_ctx = this;
+  ts_ctx.resolve_neighbour = [](void* ctx, const uint8_t* prefix, size_t len,
+                                uint8_t* full_key) -> int {
+    return static_cast<MyMesh*>(ctx)->resolveNeighbourKey(prefix, len, full_key);
+  };
+  time_sync.begin(_fs, ts_ctx);
+
   // TODO: key_store.begin();
   region_map.load(_fs);
+  filters.begin(_fs);
+
+  RemoteCommandModuleContext rc_ctx;
+  rc_ctx.ctx = this;
+  rc_ctx.get_millis = [](void* p) { return static_cast<MyMesh*>(p)->getNowMillis(); };
+  rc_ctx.get_outbound_total = [](void* p) { return static_cast<MyMesh*>(p)->getOutboundTotal(); };
+  rc_ctx.send_discover = [](void* p, uint32_t* tag) {
+    *tag = static_cast<MyMesh*>(p)->sendNodeDiscoverReq();
+    return *tag != 0;
+  };
+  rc_ctx.get_radio = [](void* p, RemoteCommandRadioParams* out) {
+    *out = static_cast<MyMesh*>(p)->getRemoteRadioParams();
+    return true;
+  };
+  rc_ctx.is_temp_radio_active = [](void* p) {
+    return static_cast<MyMesh*>(p)->isTempRadioActive();
+  };
+  rc_ctx.apply_radio_and_save = [](void* p, const RemoteCommandRadioParams& params) {
+    return static_cast<MyMesh*>(p)->applyRemoteRadioAndSave(params);
+  };
+  rc_ctx.reboot = [](void* p) { static_cast<MyMesh*>(p)->rebootNode(); };
+  rc_ctx.get_tx_power = [](void* p) { return static_cast<MyMesh*>(p)->getTxPowerPref(); };
+  rc_ctx.apply_tx_power = [](void* p, int8_t dbm) {
+    static_cast<MyMesh*>(p)->applyTxPowerRuntime(dbm);
+  };
+  rc_ctx.commit_tx_power = [](void* p, int8_t dbm) {
+    return static_cast<MyMesh*>(p)->commitTxPower(dbm);
+  };
+  rc_ctx.execute_command = [](void* p, char* cmd, char* reply, size_t sz) {
+    static_cast<MyMesh*>(p)->executeRemoteCommand(cmd, reply, sz);
+  };
+  rc_ctx.log_line = [](void*, const char* line) { Serial.println(line); };
+  remote_commands.begin(_fs, rc_ctx);
 
   // establish default-scope
   {
@@ -983,7 +1087,6 @@ void MyMesh::begin(FILESYSTEM *fs) {
   radio_driver.setRxBoostedGainMode(_prefs.rx_boosted_gain);
   MESH_DEBUG_PRINTLN("RX Boosted Gain Mode: %s",
                      radio_driver.getRxBoostedGainMode() ? "Enabled" : "Disabled");
-
   board.attachDynamicPrefs(_prefs.getCustom());
 
   updateAdvertTimer();
@@ -1015,6 +1118,26 @@ void MyMesh::applyTempRadioParams(float freq, float bw, uint8_t sf, uint8_t cr, 
   pending_cr = cr;
 
   revert_radio_at = futureMillis(2000 + timeout_mins * 60 * 1000); // schedule when to revert radio params
+}
+
+RemoteCommandRadioParams MyMesh::getRemoteRadioParams() const {
+  RemoteCommandRadioParams params;
+  params.freq = _prefs.freq;
+  params.bw = _prefs.bw;
+  params.sf = _prefs.sf;
+  params.cr = _prefs.cr;
+  params.tx_power = _prefs.tx_power_dbm;
+  return params;
+}
+
+bool MyMesh::applyRemoteRadioAndSave(const RemoteCommandRadioParams& params) {
+  _prefs.freq = params.freq;
+  _prefs.bw = params.bw;
+  _prefs.sf = params.sf;
+  _prefs.cr = params.cr;
+  bool ok = _cli.savePrefs(_fs);
+  radio_driver.setParams(params.freq, params.bw, params.sf, params.cr);
+  return ok;
 }
 
 bool MyMesh::formatFileSystem() {
@@ -1193,9 +1316,131 @@ void MyMesh::clearStats() {
   radio_driver.resetStats();
   resetStats();
   ((SimpleMeshTables *)getTables())->resetStats();
+  filters.clearStats();
 }
 
-void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply) {
+int MyMesh::resolveNeighbourKey(const uint8_t* prefix, size_t len, uint8_t* full_key) const {
+  int matches = 0;
+#if MAX_NEIGHBOURS
+  for (int i = 0; i < MAX_NEIGHBOURS; i++) {
+    if (neighbours[i].heard_timestamp > 0 && memcmp(neighbours[i].id.pub_key, prefix, len) == 0) {
+      if (matches == 0) memcpy(full_key, neighbours[i].id.pub_key, TIMESYNC_KEY_SIZE);
+      matches++;
+    }
+  }
+#else
+  (void)prefix;
+  (void)len;
+  (void)full_key;
+#endif
+  return matches;
+}
+
+// Outpath PR
+static char* trimSpaces(char* s) {
+  while (*s == ' ') s++;
+  char* end = s + strlen(s);
+  while (end > s && end[-1] == ' ') end--;
+  *end = 0;
+  return s;
+}
+
+static bool parsePathCommand(char* raw, uint8_t* out_path, uint8_t& out_path_len, const char*& err) {
+  if (raw == NULL || out_path == NULL) {
+    err = "Err - bad params";
+    return false;
+  }
+
+  char* spec = trimSpaces(raw);
+  if (*spec == 0) {
+    err = "Err - missing path";
+    return false;
+  }
+  if (strcmp(spec, "clear") == 0 || strcmp(spec, "-") == 0 || strcmp(spec, "none") == 0) {
+    out_path_len = OUT_PATH_UNKNOWN;
+    return true;
+  }
+  if (strcmp(spec, "flood") == 0) {
+    out_path_len = OUT_PATH_FORCE_FLOOD;
+    return true;
+  }
+  if (strcmp(spec, "direct") == 0) {
+    out_path_len = 0;
+    return true;
+  }
+
+  uint8_t hash_size = 0;
+  uint8_t hop_count = 0;
+  char* token = spec;
+  while (token && *token) {
+    char* comma = strchr(token, ',');
+    if (comma) *comma = 0;
+    token = trimSpaces(token);
+
+    int hex_len = strlen(token);
+    if (!(hex_len == 2 || hex_len == 4 || hex_len == 6)) {
+      err = "Err - bad params";
+      return false;
+    }
+
+    uint8_t hop_hash_size = (uint8_t)(hex_len / 2);
+    if (hash_size == 0) {
+      hash_size = hop_hash_size;
+    } else if (hash_size != hop_hash_size) {
+      err = "Err - bad params";
+      return false;
+    }
+
+    if (hop_count >= 63 || (hop_count + 1) * hash_size > MAX_PATH_SIZE) {
+      err = "Err - bad params";
+      return false;
+    }
+    if (!mesh::Utils::fromHex(&out_path[hop_count * hash_size], hash_size, token)) {
+      err = "Err - bad hex";
+      return false;
+    }
+
+    hop_count++;
+    token = comma ? comma + 1 : NULL;
+  }
+
+  if (hash_size == 0 || hop_count == 0) {
+    err = "Err - missing path";
+    return false;
+  }
+  out_path_len = ((hash_size - 1) << 6) | (hop_count & 63);
+  return true;
+}
+
+static void formatPathReply(const uint8_t* path, uint8_t path_len, char* out, size_t out_len) {
+  if (path_len == OUT_PATH_FORCE_FLOOD) {
+    snprintf(out, out_len, "> flood");
+    return;
+  }
+  if (path_len == OUT_PATH_UNKNOWN) {
+    snprintf(out, out_len, "> unknown");
+    return;
+  }
+  if (!mesh::Packet::isValidPathLen(path_len)) {
+    snprintf(out, out_len, "> invalid");
+    return;
+  }
+  if ((path_len & 63) == 0) {
+    snprintf(out, out_len, "> direct");
+    return;
+  }
+
+  uint8_t hash_size = (path_len >> 6) + 1;
+  uint8_t hop_count = path_len & 63;
+  uint8_t byte_len = hop_count * hash_size;
+  char hex[(MAX_PATH_SIZE * 2) + 1];
+  mesh::Utils::toHex(hex, path, byte_len);
+  snprintf(out, out_len, "> hs=%u hops=%u hex=%s", (uint32_t)hash_size, (uint32_t)hop_count, hex);
+}
+
+// Outpath PR
+void MyMesh::handleCommand(uint32_t sender_timestamp, ClientInfo* sender, char *command, char *reply) {
+  char* reply_start = reply;
   if (region_load_active) {
     if (StrHelper::isBlank(command)) {  // empty/blank line, signal to terminate 'load' operation
       region_map = temp_map;  // copy over the temp instance as new current map
@@ -1272,6 +1517,34 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       Serial.printf("\n");
     }
     reply[0] = 0;
+  } else if (strcmp(command, "get outpath") == 0
+          || strcmp(command, "set outpath") == 0
+          || strncmp(command, "set outpath ", 12) == 0) {
+    bool is_get = strncmp(command, "get ", 4) == 0;
+    if (sender == NULL) {
+      strcpy(reply, "Err - command needs remote client context");
+    } else if (is_get) {
+      formatPathReply(sender->out_path, sender->out_path_len, reply, 160);
+    } else {
+      char* spec = command + 11;  // length of "set outpath"
+      if (*spec == ' ') spec++;
+
+      uint8_t path[MAX_PATH_SIZE];
+      uint8_t path_len = OUT_PATH_UNKNOWN;
+      const char* err = NULL;
+      if (!parsePathCommand(spec, path, path_len, err)) {
+        strcpy(reply, err ? err : "Err - invalid path");
+      } else {
+        if (path_len == OUT_PATH_UNKNOWN || path_len == OUT_PATH_FORCE_FLOOD) {
+          memset(sender->out_path, 0, sizeof(sender->out_path));
+          sender->out_path_len = path_len;
+        } else {
+          sender->out_path_len = mesh::Packet::copyPath(sender->out_path, path, path_len);
+        }
+        dirty_contacts_expiry = futureMillis(LAZY_CONTACTS_WRITE_DELAY);
+        formatPathReply(sender->out_path, sender->out_path_len, reply, 160);
+      }
+    }
   } else if (memcmp(command, "discover.neighbors", 18) == 0) {
     const char* sub = command + 18;
     while (*sub == ' ') sub++;
@@ -1281,7 +1554,15 @@ void MyMesh::handleCommand(uint32_t sender_timestamp, char *command, char *reply
       sendNodeDiscoverReq();
       strcpy(reply, "OK - Discover sent");
     }
-  } else{
+  } else if (remote_commands.handleCommand(command, reply,
+                                            160 - (size_t)(reply - reply_start),
+                                            sender == NULL)) {
+    // handled by RemoteCommandModule
+  } else if (filters.handleCommand(command, reply, 160, (uint32_t)millis())) {
+    // handled by FilterModule
+  } else if (memcmp(command, "timesync", 8) == 0 && (command[8] == 0 || command[8] == ' ')) {
+    time_sync.handleCommand(&command[8], reply, 160, _ms->getMillis(), sender_timestamp == 0);
+  } else {
     _cli.handleCommand(sender_timestamp, command, reply);  // common CLI commands
   }
 }
@@ -1292,6 +1573,7 @@ void MyMesh::loop() {
 #endif
 
   mesh::Mesh::loop();
+  remote_commands.loop(_ms->getMillis());
 
   if (next_flood_advert && millisHasNowPassed(next_flood_advert)) {
     mesh::Packet *pkt = createSelfAdvert();
@@ -1336,5 +1618,6 @@ bool MyMesh::hasPendingWork() const {
 #if defined(WITH_BRIDGE)
   if (bridge.isRunning()) return true;  // bridge needs WiFi radio, can't sleep
 #endif
+  if (remote_commands.hasPendingWork()) return true;
   return _mgr->getOutboundTotal() > 0;
 }
