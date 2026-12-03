@@ -52,7 +52,7 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
 
   pServer->getAdvertising()->addServiceUUID(SERVICE_UUID);
   if (BLE_ADV_MS) {
-    uint16_t units = bleIntervalUnits(BLE_ADV_MS, BLE_ADV_UNIT_MS);
+    uint16_t units = bleAdvIntervalUnits(BLE_ADV_MS);
     pServer->getAdvertising()->setMinInterval(units);
     pServer->getAdvertising()->setMaxInterval(units);
   }
@@ -166,11 +166,12 @@ void SerialBLEInterface::applyConnParams() {
   pServer->updateConnParams(_peer_bda, min_interval, max_interval, latency, timeout);
 }
 
-// Only frames from the phone count as activity. Pushes towards it (adverts,
-// queued messages, raw RX) are driven by mesh traffic and must not keep a busy
-// link on the fast profile forever.
+// Mark link activity. Both app writes and device pushes count: a contact or
+// channel dump is one app request followed by hundreds of notifies, and that
+// is exactly the case the fast profile is for. Mesh-driven pushes still fall
+// back to idle after the quiet period, so they cannot pin the link fast.
 void SerialBLEInterface::noteActivity() {
-  _link_profile.onWrite(millis());
+  _link_profile.noteActivity(millis());
 }
 
 void SerialBLEInterface::pollConnParams() {
@@ -227,6 +228,8 @@ size_t SerialBLEInterface::writeFrame(const uint8_t src[], size_t len) {
     send_queue[send_queue_len].len = len;  // add to send queue
     memcpy(send_queue[send_queue_len].buf, src, len);
     send_queue_len++;
+
+    noteActivity(); // device-driven pushes count as a sync burst
 
     return len;
   }

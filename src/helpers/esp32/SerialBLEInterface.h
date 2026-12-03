@@ -29,6 +29,9 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   static constexpr uint16_t BLE_FAST_CONN_MS = 30;
   static constexpr uint16_t BLE_QUIET_SECS = 5;
 
+  // Advisory state: written from BLE callbacks and read from the loop task.
+  // A lost or redundant profile request is harmless; the stack rejects a
+  // request against a stale handle/BDA.
   BleLinkProfile _link_profile;
   esp_bd_addr_t _peer_bda = { 0 };
 

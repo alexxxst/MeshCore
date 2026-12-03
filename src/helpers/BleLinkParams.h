@@ -6,8 +6,10 @@
 static constexpr float BLE_ADV_UNIT_MS = 0.625f;
 static constexpr float BLE_CONN_UNIT_MS = 1.25f;
 
-// BLE forbids anything below 7.5 ms (6 units).
+// BLE forbids connections below 7.5 ms (6 units) and advertising below
+// 20 ms (32 units).
 static constexpr uint16_t BLE_MIN_INTERVAL_UNITS = 6;
+static constexpr uint16_t BLE_MIN_ADV_INTERVAL_UNITS = 32;
 
 // Converts milliseconds to BLE interval units, rounding to nearest.
 // Returns 0 for 0 so callers can keep "leave the stack default" semantics.
@@ -15,6 +17,12 @@ inline uint16_t bleIntervalUnits(uint16_t ms, float unit_ms) {
   if (ms == 0) return 0;
   uint16_t units = (uint16_t)(ms / unit_ms + 0.5f);
   return units < BLE_MIN_INTERVAL_UNITS ? BLE_MIN_INTERVAL_UNITS : units;
+}
+
+// Advertising uses 0.625 ms units and has its own legal floor.
+inline uint16_t bleAdvIntervalUnits(uint16_t ms) {
+  uint16_t units = bleIntervalUnits(ms, BLE_ADV_UNIT_MS);
+  return (units != 0 && units < BLE_MIN_ADV_INTERVAL_UNITS) ? BLE_MIN_ADV_INTERVAL_UNITS : units;
 }
 
 // Supervision timeout in 10 ms units, derived from the max connection interval
@@ -43,9 +51,16 @@ public:
     _last_activity = now_ms;
   }
 
-  void onWrite(uint32_t now_ms) {
+  void noteActivity(uint32_t now_ms) {
     _last_activity = now_ms;
     if (_fast) return;
+
+    // Measure the burst from its first frame, not from the previous one.
+    if (_burst == 0 || (uint32_t)(now_ms - _burst_start) > BURST_WINDOW_MS) {
+      _burst = 1;
+      _burst_start = now_ms;
+      return;
+    }
     if (++_burst >= BURST_FRAMES) {
       _fast = true;
       _burst = 0;
@@ -55,15 +70,10 @@ public:
   // Returns true when the selected profile changed and the new parameters
   // should be requested from the central.
   bool poll(uint32_t now_ms, uint32_t quiet_ms) {
-    if (_fast) {
-      if ((uint32_t)(now_ms - _last_activity) <= quiet_ms) return false;
-      _fast = false;
-      return true;
-    }
-    if (_burst && (uint32_t)(now_ms - _last_activity) > BURST_WINDOW_MS) {
-      _burst = 0;
-    }
-    return false;
+    if (!_fast) return false;
+    if ((uint32_t)(now_ms - _last_activity) <= quiet_ms) return false;
+    _fast = false;
+    return true;
   }
 
   bool fast() const { return _fast; }
@@ -71,5 +81,6 @@ public:
 private:
   bool _fast = false;
   uint8_t _burst = 0;
+  uint32_t _burst_start = 0;
   uint32_t _last_activity = 0;
 };

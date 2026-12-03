@@ -25,6 +25,7 @@ protected:
   uint8_t startup_reason;
   bool inhibit_sleep = false;
   uint32_t inhibit_sleep_until = 0;
+  bool timer_wakeup_armed = false;
   static inline portMUX_TYPE sleepMux = portMUX_INITIALIZER_UNLOCKED;
 
 public:
@@ -96,8 +97,10 @@ public:
     // Configure timer wakeup
     if (secs > 0) {
       esp_sleep_enable_timer_wakeup(secs * 1000000ULL); // Wake up periodically to do scheduled jobs
-    } else {
+      timer_wakeup_armed = true;
+    } else if (timer_wakeup_armed) {
       esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+      timer_wakeup_armed = false;
     }
 
     // Disable CPU interrupt servicing
@@ -127,12 +130,15 @@ public:
 
     // MCU enters light sleep
     esp_light_sleep_start();
+    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
+    if (cause == ESP_SLEEP_WAKEUP_TIMER) {
+      timer_wakeup_armed = false;
+    }
 
     // Avoid ISR flood during wakeup due to HIGH LEVEL interrupt
     gpio_wakeup_disable(wakeupPin);
     gpio_set_intr_type(wakeupPin, GPIO_INTR_POSEDGE);
 #if !defined(ARDUINO_USB_CDC_ON_BOOT) || ARDUINO_USB_CDC_ON_BOOT == 0
-    esp_sleep_wakeup_cause_t cause = esp_sleep_get_wakeup_cause();
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_UART);
     if (cause == ESP_SLEEP_WAKEUP_UART) {
       inhibit_sleep_until = millis() + 5000; // let the user finish the command
@@ -140,7 +146,8 @@ public:
 #endif
 #if defined(PIN_USER_BTN) && (PIN_USER_BTN >= 0) && defined(DISPLAY_CLASS)
     gpio_wakeup_disable((gpio_num_t)PIN_USER_BTN);
-    gpio_set_intr_type((gpio_num_t)PIN_USER_BTN, GPIO_INTR_POSEDGE);
+    gpio_set_intr_type((gpio_num_t)PIN_USER_BTN,
+      USER_BTN_PRESSED == LOW ? GPIO_INTR_NEGEDGE : GPIO_INTR_POSEDGE);
     if (digitalRead(PIN_USER_BTN) == USER_BTN_PRESSED) {
       inhibit_sleep_until = millis() + 30000; // leave the screen on long enough to use it
     }
