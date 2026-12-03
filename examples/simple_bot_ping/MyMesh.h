@@ -20,8 +20,8 @@
 
 /* ---------------------------------- CONFIGURATION ------------------------------------- */
 
-#define FIRMWARE_VER_TEXT   "Bot v1.7.3 @1.18.0"
-#define FIRMWARE_BUILD_TEXT "07-11-2026"
+#define FIRMWARE_VER_TEXT   "Bot v1.7.4 @1.19.0"
+#define FIRMWARE_BUILD_TEXT "03-12-2026"
 
 #define LORA_FREQ           868.856
 #define LORA_BW             62.5
