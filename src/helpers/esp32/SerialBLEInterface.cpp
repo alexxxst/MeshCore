@@ -51,6 +51,11 @@ void SerialBLEInterface::begin(const char* prefix, char* name, uint32_t pin_code
   pRxCharacteristic->setCallbacks(this);
 
   pServer->getAdvertising()->addServiceUUID(SERVICE_UUID);
+  if (BLE_ADV_MS) {
+    uint16_t units = bleIntervalUnits(BLE_ADV_MS, BLE_ADV_UNIT_MS);
+    pServer->getAdvertising()->setMinInterval(units);
+    pServer->getAdvertising()->setMaxInterval(units);
+  }
 }
 
 // -------- BLESecurityCallbacks methods
@@ -78,6 +83,11 @@ void SerialBLEInterface::onAuthenticationComplete(esp_ble_auth_cmpl_t cmpl) {
   if (cmpl.success) {
     BLE_DEBUG_PRINTLN(" - SecurityCallback - Authentication Success");
     deviceConnected = true;
+
+    // Start on the fast profile so the app's first sync is responsive; the
+    // link drops back to the idle profile once it goes quiet.
+    _link_profile.reset(millis(), BLE_IDLE_CONN_MS && BLE_FAST_CONN_MS);
+    applyConnParams();
   } else {
     BLE_DEBUG_PRINTLN(" - SecurityCallback - Authentication Failure*");
 
@@ -95,6 +105,7 @@ void SerialBLEInterface::onConnect(BLEServer* pServer) {
 void SerialBLEInterface::onConnect(BLEServer* pServer, esp_ble_gatts_cb_param_t *param) {
   BLE_DEBUG_PRINTLN("onConnect(), conn_id=%d, mtu=%d", param->connect.conn_id, pServer->getPeerMTU(param->connect.conn_id));
   last_conn_id = param->connect.conn_id;
+  memcpy(_peer_bda, param->connect.remote_bda, sizeof(_peer_bda));
 }
 
 void SerialBLEInterface::onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param_t* param) {
@@ -104,6 +115,7 @@ void SerialBLEInterface::onMtuChanged(BLEServer* pServer, esp_ble_gatts_cb_param
 void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
   BLE_DEBUG_PRINTLN("onDisconnect()");
   deviceConnected = false;
+  _link_profile.reset(millis(), false);
   if (_isEnabled) {
     adv_restart_time = millis() + ADVERT_RESTART_DELAY;
   }
@@ -114,6 +126,8 @@ void SerialBLEInterface::onDisconnect(BLEServer* pServer) {
 void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, esp_ble_gatts_cb_param_t* param) {
   uint8_t* rxValue = pCharacteristic->getData();
   int len = pCharacteristic->getLength();
+
+  noteActivity();
 
   if (len > MAX_FRAME_SIZE) {
     BLE_DEBUG_PRINTLN("ERROR: onWrite(), frame too big, len=%d", len);
@@ -133,6 +147,38 @@ void SerialBLEInterface::onWrite(BLECharacteristic* pCharacteristic, esp_ble_gat
 void SerialBLEInterface::clearBuffers() {
   xQueueReset(recv_queue);
   send_queue_len = 0;
+}
+
+// Ask the central for the timing of the currently selected profile. Apple's
+// accessory rules require max >= min + 15 ms and a 4-6 s supervision timeout,
+// otherwise the request can be dropped and the phone keeps its own timing.
+void SerialBLEInterface::applyConnParams() {
+  if (!deviceConnected) return;
+
+  uint16_t interval_ms = _link_profile.fast() ? BLE_FAST_CONN_MS : BLE_IDLE_CONN_MS;
+  uint8_t latency = _link_profile.fast() ? 0 : BLE_IDLE_LATENCY;
+  if (!interval_ms) return;
+
+  uint16_t min_interval = bleIntervalUnits(interval_ms, BLE_CONN_UNIT_MS);
+  uint16_t max_interval = min_interval + bleIntervalUnits(15, BLE_CONN_UNIT_MS);
+  uint16_t timeout = bleConnTimeoutUnits(max_interval, latency);
+
+  pServer->updateConnParams(_peer_bda, min_interval, max_interval, latency, timeout);
+}
+
+// Only frames from the phone count as activity. Pushes towards it (adverts,
+// queued messages, raw RX) are driven by mesh traffic and must not keep a busy
+// link on the fast profile forever.
+void SerialBLEInterface::noteActivity() {
+  _link_profile.onWrite(millis());
+}
+
+void SerialBLEInterface::pollConnParams() {
+  if (!deviceConnected || !BLE_IDLE_CONN_MS || !BLE_FAST_CONN_MS) return;
+
+  if (_link_profile.poll(millis(), (uint32_t)BLE_QUIET_SECS * 1000UL)) {
+    applyConnParams();
+  }
 }
 
 void SerialBLEInterface::enable() { 
@@ -162,6 +208,7 @@ void SerialBLEInterface::disable() {
   pServer->disconnect(last_conn_id);
   pService->stop();
   oldDeviceConnected = deviceConnected = false;
+  _link_profile.reset(millis(), false);
   adv_restart_time = 0;
 }
 
@@ -193,6 +240,8 @@ bool SerialBLEInterface::isWriteBusy() const {
 }
 
 size_t SerialBLEInterface::checkRecvFrame(uint8_t dest[]) {
+  pollConnParams();
+
   if (send_queue_len > 0   // first, check send queue
     && millis() >= _last_write + BLE_WRITE_MIN_INTERVAL    // space the writes apart
   ) {

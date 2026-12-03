@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../BaseSerialInterface.h"
+#include <helpers/BleLinkParams.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
@@ -19,6 +20,21 @@ class SerialBLEInterface : public BaseSerialInterface, BLESecurityCallbacks, BLE
   uint32_t _pin_code;
   unsigned long _last_write;
   unsigned long adv_restart_time;
+
+  // BLE timing tuning. Advertising is slow while idle; the connection uses a
+  // fast interval while the app is syncing and a slower one once it goes quiet.
+  static constexpr uint16_t BLE_ADV_MS = 200;
+  static constexpr uint16_t BLE_IDLE_CONN_MS = 100;
+  static constexpr uint8_t BLE_IDLE_LATENCY = 2;
+  static constexpr uint16_t BLE_FAST_CONN_MS = 30;
+  static constexpr uint16_t BLE_QUIET_SECS = 5;
+
+  BleLinkProfile _link_profile;
+  esp_bd_addr_t _peer_bda = { 0 };
+
+  void applyConnParams();
+  void noteActivity();
+  void pollConnParams();
 
   struct Frame {
     uint8_t len;
