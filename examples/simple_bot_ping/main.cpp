@@ -4,7 +4,6 @@
 
 #ifdef DISPLAY_CLASS
 #include "UITask.h"
-static UITask ui_task(display);
 #endif
 
 StdRNG fast_rng;

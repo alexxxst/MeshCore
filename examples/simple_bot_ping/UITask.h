@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Mesh.h>
 #include <helpers/ui/DisplayDriver.h>
 
 class UITask {
@@ -22,7 +23,7 @@ class UITask {
 
   void renderCurrScreen();
 public:
-  explicit UITask(DisplayDriver& display) : _display(&display) { _next_read = _next_refresh = 0; }
+  UITask(mesh::MainBoard* board, DisplayDriver* display) : _display(display) { _next_read = _next_refresh = 0; }
   void begin(const char* name, const char* group);
   void loop(bool quiet, unsigned long total_request, unsigned long total_sent, unsigned long time, unsigned long last_msg_count);
 };

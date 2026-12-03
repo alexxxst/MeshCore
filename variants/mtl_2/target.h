@@ -32,6 +32,10 @@
 
 #include <helpers/sensors/EnvironmentSensorManager.h>
 
+#ifdef DISPLAY_CLASS
+  #include <UITask.h>
+#endif
+
 extern MTL2Board board;
 extern WRAPPER_CLASS radio_driver;
 extern AutoDiscoverRTCClock rtc_clock;
@@ -40,6 +44,7 @@ extern EnvironmentSensorManager sensors;
 #ifdef DISPLAY_CLASS
   extern DISPLAY_CLASS display;
   extern MomentaryButton user_btn;
+  extern UITask ui_task;
   #if !defined(MTL_2_REPEATER)
     extern MomentaryButton joystick_left;
     extern MomentaryButton joystick_right;
