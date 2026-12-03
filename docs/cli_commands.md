@@ -5,7 +5,10 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 ## Navigation
 
 - [Operational](#operational)
+- [Time sync](#time-sync-repeater-only)
+- [Remote command packets](#remote-command-packets-repeater-only)
 - [Neighbors](#neighbors-repeater-only)
+- [Packet filters](#packet-filters-repeater-only)
 - [Statistics](#statistics)
 - [Logging](#logging)
 - [Information](#info)
@@ -99,6 +102,57 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+## Time sync (Repeater Only)
+
+- `timesync` / `timesync list` — trusted keys and last sync
+- `timesync add <prefix|pubkey>` — add a key (8–64 hex characters; a short prefix must match exactly one neighbour)
+- `timesync remove <prefix>` — remove matching keys (8–64 hex characters)
+- `timesync clear` — clear the list and save an empty file (sync stays off)
+- `timesync defaults` — load build-time defaults and remove `/timesync`
+
+The trust list holds at most **8** keys. When `/timesync` does not exist, the
+node falls back to the compiled-in default trust list in
+`examples/simple_repeater/TimeSyncDefaults.h`. An existing valid file wins over
+the defaults, even a zero-byte one; a malformed non-empty file is ignored and the
+defaults are used instead. `timesync defaults` restores the compiled-in list and
+removes the file, so the defaults are used again in RAM and are never written to
+flash.
+
+`timesync list` prints short key prefixes plus the last sync; on the serial
+console it also prints the full 32-byte keys. See
+[Repeater Time Sync](./time_sync.md) for the file format, the timestamp window,
+replay protection and the exact rules that move the clock.
+
+---
+
+## Remote command packets (Repeater Only)
+
+A repeater can execute CLI commands from signed `GRP_DATA` packets on channel
+**K0**. The packet uses `data_type` `0xFFFE`; its payload is an
+`ed25519-signer` blob verified with K1 or K2. See
+[Remote Command Packets](./remote_commands.md) for the wire format, keys,
+blocked commands, radio guards, replay protection and files.
+
+### View the remote command log
+
+**Usage:**
+- `cmdlog [offset]`
+
+**Parameters:**
+- `offset`: number of newest entries to skip; default `0`
+
+The reply is newest-first, one command per line:
+
+```text
+2026-11-17 12:34:56 : advert : fail
+2026-11-17 12:35:10 : set radio 869.618,62.5,8,5 : pending
+2026-11-17 12:35:12 : reboot : ok
+```
+
+Status is `ok`, `fail` or `pending`. The log holds the last 30 commands.
+
+---
+
 ## Neighbors (Repeater Only)
 
 ### List nearby neighbors
@@ -126,6 +180,127 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 **Usage:** 
 - `discover.neighbors`
+
+---
+
+## Packet filters (Repeater Only)
+
+The path blacklist applies to **flood** packets. It drops a packet when it is
+received: it is neither handled locally nor forwarded. The channel blacklist
+covers flood packets and also stops a direct-routed group packet when this
+node would relay it. The advert jail runs when a flood advert is about to be
+forwarded, so only adverts with a valid signature, and only the first copy of
+each, count against a sender.
+
+List replies are paginated. When a page is full, the reply ends with
+`+N more (list M)`; run the same command with `offset` `M` to see the next
+page. An empty list is reported as `-none-`.
+
+The lists are stored in `/path_bl` and `/chan_bl` (one entry per line) and
+survive reboots. Limits: 30 path entries, 30 channel hashes and 15 channel
+names. The advert jail remembers up to 32 senders; when it is full, it evicts
+the sender with the fewest strikes, then the one heard least recently.
+
+---
+
+### Path blacklist
+
+**Usage:**
+- `blacklist path list [offset]`
+- `blacklist path add <hex>[,<hex>,...]`
+- `blacklist path rem <hex>[,<hex>,...]`
+- `blacklist path clear`
+
+**Parameters:**
+- `hex`: 2–8 hex characters (1–4 bytes). A flood packet is dropped when any
+  hash in its path starts with an entry, so blacklisting a repeater also drops
+  traffic routed through it.
+
+**Note:** Path hashes are normally 1 byte, so a 1-byte entry matches every node
+with that hash — roughly 1/256 of the mesh. Prefer entries of 2 or more bytes.
+
+**Example:**
+```
+blacklist path add 4a1f,9c
+blacklist path list
+```
+
+---
+
+### Channel blacklist
+
+**Usage:**
+- `blacklist chan list [offset]`
+- `blacklist chan add <hash|#name>[,...]`
+- `blacklist chan rem <hash|#name>[,...]`
+- `blacklist chan clear`
+
+**Parameters:**
+- `hash`: 2 hex characters — the 1-byte channel hash from the start of the
+  group packet payload.
+- `#name`: the hashtag channel name. The packet is verified by decrypting it
+  with the secret derived from the name, so only that channel is dropped, not
+  every channel that shares the 1-byte hash. Names are stored up to 31
+  characters; longer names are rejected.
+
+**Note:** Malformed group packets cannot be decrypted for verification; if
+their channel hash matches a `#name` entry, they are dropped as well.
+
+**Note:** A direct-routed `GRP_TXT`/`GRP_DATA` that this node would relay is
+dropped too. Zero-hop direct packets are never relayed, so they are not
+filtered by this list.
+
+**Example:**
+```
+blacklist chan add #spam,3f
+blacklist chan list
+```
+
+---
+
+### Show filter drop counters
+
+**Usage:**
+- `blacklist stats`
+
+The reply is `path:<n> chan:<n> jail:<n>` — packets dropped by each filter
+since boot. `chan` counts both flood packets dropped on receive and
+direct-routed group packets dropped while relaying. The counters reset on
+reboot or `clear stats`.
+
+---
+
+### Advert jail
+
+Rate-limits flood adverts per sender. An advert that arrives sooner than the
+configured interval after the sender's previous advert is a strike; 6 strikes
+put the sender in jail, and while jailed its early adverts are not forwarded.
+Adverts that keep to the interval take strikes off, and the sender is released
+below 2 strikes. The same advert received again is not counted.
+
+**Usage:**
+- `get advert.jail`
+- `set advert.jail <hours>`
+- `jail [offset]`
+- `jail clear`
+
+**Parameters:**
+- `hours`: `0`–`168`. `0` disables the jail. Default: `0` (off).
+- `jail`: lists jailed senders as `<pubkey-prefix>:<strikes>/6`, most strikes
+  first. The prefix is the first 8 bytes of the sender's public key.
+- `jail clear`: releases every jailed sender.
+
+**Note:** Only flood adverts are checked. The jail is in RAM and is cleared on
+reboot; the interval setting is saved in `/filter_prefs`. An `adv_jail` value
+left in an older `/prefs.json` is ignored, so the jail starts off after an
+upgrade until it is set again.
+
+**Example:**
+```
+set advert.jail 12
+get advert.jail
+jail
+```
 
 ---
 
@@ -158,6 +333,18 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
+### Show the last reset and shutdown reasons
+**Usage:** `powerlog`
+
+**Output:**
+- All boards: `Last reset reason: <reason>`.
+- nRF52 only: `Last shutdown reason: <reason>` and `Last boot voltage: <value> mV`.
+
+The values come from the same power-management state as `get pwrmgt.bootreason`
+and `get pwrmgt.bootmv`. See [nRF52 Power Management](./nrf52_power_management.md).
+
+---
+
 ## Logging
 
 ### Begin capture of rx log to node storage
@@ -187,6 +374,10 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 ### Get the Version
 **Usage:** `ver`
 
+**Note:** Firmware built with `build.sh` reports
+`<FIRMWARE_VERSION>-<short-git-sha> (Build: <date>)`. See
+[Building Firmware](./building.md).
+
 ---
 
 ### Show the hardware name
@@ -211,7 +402,8 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 **Set by build flag:** `LORA_FREQ`, `LORA_BW`, `LORA_SF`, `LORA_CR`
 
-**Default:** `869.618,62.5,8,5`
+**Default:** `868.856,62.5,7,7` (global `[arduino_base]` default; variants may
+override it, see [Building Firmware](./building.md))
 
 **Note:** Requires reboot to apply
 
@@ -256,7 +448,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `frequency`: Frequency in MHz
 
-**Default:** `869.618`
+**Default:** `868.856` (global `[arduino_base]` default; variants may override it)
 
 **Note:** Requires reboot to apply
 **Serial Only:** `set freq <frequency>`
@@ -288,6 +480,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Notes:**
 - This controls the external LoRa FEM receive-path LNA where the board supports it.
 - This is separate from `radio.rxgain`, which controls the radio chip receive gain mode.
+- Factory-fresh default: `off`.
 
 ---
 
@@ -301,6 +494,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 **Notes:**
 - This controls a software-selectable external LoRa FEM transmit gain where the board supports it.
+- Factory-fresh default: `off`.
 - On Station G3, remove the PA PL1 jumper to allow software control. `on` selects PA PL1 high/short and `off` selects PA PL1 low/open. The PA PL2 hardware jumper determines whether this switches between power levels 1/3 or 2/4.
 - Select an operating level and SX1262 transmit power that comply with local RF limits and the Station G3 power-supply requirements.
 - The setting is saved immediately, but on Station G3 the level is applied to the hardware at the start of the next transmit, so that the PA supply rail is never re-targeted while the PA is being driven. `get` reports the configured state, which may lead the hardware until the node next transmits.
@@ -394,7 +588,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `password`: Guest password
 
-**Set by build flag:** `ROOM_PASSWORD` (Room Server only)
+**Set by build flag:** `ROOM_PASSWORD` (Room Server only), `REPEATER_GUEST_PASSWORD` (Repeater only)
 
 **Default:** `<blank>`
 
@@ -445,7 +639,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 ---
 
-#### View or change this node's power saving flag (Repeater Only)
+#### View or change this node's MCU power saving flag (Repeater, Room Server, Sensor)
 **Usage:**
 - `powersaving`
 - `powersaving on`
@@ -457,7 +651,11 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 
 **Default:** `off`
 
-**Note:** When enabled, device enters sleep mode between radio transmissions
+**Notes:**
+- nRF52: event-driven sleep; `powersaving on` replies `on - Immediate effect`.
+- ESP32 without a bridge: light sleep after the first 120 seconds; `powersaving on` replies `on - After 2 minutes`.
+- ESP32 bridge builds: `powersaving on` replies `Bridge not supported`.
+- Unsupported boards reply `Board not supported`.
 
 ---
 
@@ -487,11 +685,13 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
   - `2`: 3 Byte hash size (16,777,216 unique ids)[21 max flood]
   - `3`: DO NOT USE (Reserved) 
 
-**Default:** `0`
+**Default:** `1` (2-byte) on a factory-fresh repeater; `0` (1-byte) on room
+server, sensor and companion firmware. An existing `/prefs.json` keeps its
+saved value.
 
 **Note:** the 'path.hash.mode' sets the low-level ID/hash encoding size used when the repeater adverts. This setting has no impact on what packet ID/hash size this repeater forwards, all sizes should be forwarded on firmware >= 1.14. This feature was added in firmware 1.14
 
-**Temporary Note:** adverts with ID/hash sizes of 2 or 3 bytes may have limited flood propagation in your network while this feature is new as v1.13.0 firmware and older will drop packets with multibyte path ID/hashes as only 1-byte hashes are supported. Consider your install base of firmware >=1.14 has reached a criticality for effective network flooding before implementing higher ID/hash sizes. 
+**Temporary Note:** adverts with ID/hash sizes of 2 or 3 bytes may have limited flood propagation in your network while this feature is new as v1.13.0 firmware and older will drop packets with multibyte path ID/hashes as only 1-byte hashes are supported. A factory-fresh repeater now advertises with 2-byte hashes; if your mesh still contains pre-1.14 repeaters, consider setting `path.hash.mode 0` until they are upgraded. Consider your install base of firmware >=1.14 has reached a criticality for effective network flooding before implementing higher ID/hash sizes.
 
 ---
 
@@ -507,7 +707,8 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
   - `moderate`: packets are dropped if repeater's ID/hash appears 2 or more times (1-byte), 1 or more (2-byte), 1 or more (3-byte)
   - `strict`: packets are dropped if repeater's ID/hash appears 1 or more times (1-byte), 1 or more (2-byte), 1 or more (3-byte)
   
-**Default:** `off`
+**Default:** `strict` on a factory-fresh repeater; `off` on room server, sensor
+and companion firmware. An existing `/prefs.json` keeps its saved value.
 
 **Note:** When it is enabled, repeaters will now reject flood packets which look like they are in a loop. This has been happening recently in some meshes when there is just a single 'bad' repeater firmware out there (probably some forked or custom firmware). If the payload is messed with, then forwarded, the same packet ends up causing a packet storm, repeated up to the max 64 hops. This feature was added in firmware 1.14
 
@@ -523,7 +724,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `value`: Transmit delay factor (0-2)
 
-**Default:** `0.5`
+**Default:** `2.0` (Repeater) - `0.5` (Room Server, Sensor, Companion)
 
 **Note:** When multiple nearby repeaters all hear the same flood packet, each waits a random amount of time before retransmitting to avoid simultaneous collisions. This factor scales the size of that random window. Higher values reduce collision risk at the cost of added latency. `0` disables the window entirely.
 
@@ -537,7 +738,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `value`: Direct transmit delay factor (0-2)
 
-**Default:** `0.3` (Repeater) - `0.2` (Room Server, Sensor)
+**Default:** `1.0` (Repeater) - `0.2` (Room Server, Sensor, Companion)
 
 **Note:** Same collision-avoidance random window as `txdelay`, but applied to direct (non-flood, routed) traffic. The default is lower because direct packets are addressed to a specific next hop, so far fewer nodes compete to retransmit them.
 
@@ -551,7 +752,7 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `value`: Receive delay base (0-20)
 
-**Default:** `0.0`
+**Default:** `3.0` (Repeater) - `0.0` (Room Server, Sensor, Companion)
 
 **Note:** When enabled, repeaters that received a flood packet with a weak signal are held in a delay queue before processing, while those that received it with a strong signal process it immediately. This gives strong-signal paths forwarding priority. By the time weak-signal nodes process their copy, the packet may have already propagated and will be suppressed as a duplicate, reducing redundant retransmissions.
 
@@ -618,7 +819,8 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 **Parameters:**
 - `on|off`: Enable or disable hardware CAD
 
-**Default:** `off`
+**Default:** `on` on a factory-fresh repeater; `off` on room server, sensor and
+companion firmware. An existing `/prefs.json` keeps its saved value.
 
 ---
 
@@ -628,9 +830,17 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 - `set agc.reset.interval <value>`
 
 **Parameters:**
-- `value`: Interval in seconds, 0-1020, rounded down to a multiple of 4 (17 becomes 16). 0 to disable.
+- `value`: Interval in **seconds**, 0-1020, rounded down to a multiple of 4 (17 becomes 16). `0` disables the periodic AGC reset.
 
-**Default:** `0.0`
+**Default:** `240` (Repeater, factory-fresh, 4 minutes) - `0`, disabled (Room Server, Sensor, Companion)
+
+**Note:** This value is in seconds, not minutes. Internally it is stored as `value / 4`, so the effective interval is always a multiple of 4 seconds. In particular, `240` means **4 minutes**, not 1 minute.
+
+**Examples:**
+- `set agc.reset.interval 4` — every 4 seconds
+- `set agc.reset.interval 60` — every 1 minute
+- `set agc.reset.interval 240` — every 4 minutes
+- `set agc.reset.interval 0` — disable
 
 ---
 
@@ -652,9 +862,9 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 - `set flood.advert.interval <hours>`
 
 **Parameters:**
-- `hours`: Interval in hours (3-168)
+- `hours`: `0` disables the flood advert; otherwise `3`-`168` hours
 
-**Default:** `47` (Repeater, Room Server) - `0`, disabled (Sensor)
+**Default:** `24` (Repeater) - `47` (Room Server) - `0`, disabled (Sensor)
 
 ---
 
@@ -664,14 +874,16 @@ This document provides an overview of CLI commands that can be sent to MeshCore 
 - `set advert.interval <minutes>`
 
 **Parameters:**
-- `minutes`: Interval in minutes rounded down to the nearest multiple of 2 (61 becomes 60) (60-240)
+- `minutes`: `0` disables the zero-hop advert; otherwise `60`-`240` minutes, rounded down to the nearest multiple of 2 (61 becomes 60)
 
-**Default:** `2` on a factory-fresh node, then `0` (disabled) once configured.
+**Default:** `240` minutes on a factory-fresh repeater; `2` minutes on a
+factory-fresh room server or sensor, then `0` (disabled) once configured.
 
-**Note:** A new install ships with a 2 minute zero-hop advert interval. Saving
-any setting resets an interval below the 60 minute minimum to `0`, on the
-assumption that the node has now been deliberately configured. To keep zero-hop
-adverts running, set an explicit value in the 60-240 range.
+**Note:** A new repeater ships with a 240 minute zero-hop advert interval. A new
+room server or sensor starts at 2 minutes. Saving any setting resets an interval
+below the 60 minute minimum to `0`, on the assumption that the node has now been
+deliberately configured. To keep zero-hop adverts running, set an explicit value
+in the 60-240 range.
 
 ---
 
@@ -823,6 +1035,28 @@ adverts running, set an explicit value in the 60-240 range.
 
 **Parameters:**
 - `name`: Region name,  or <null> to reset/clear
+
+---
+
+#### View or set the direct path override for the current remote client
+**Usage:**
+- `get outpath`
+- `set outpath <hop1_hex,hop2_hex,...>`
+- `set outpath direct`
+- `set outpath clear`
+- `set outpath flood`
+
+**Parameters:**
+- `hopN_hex`: Hop hash, `2`, `4`, or `6` hex characters. All hops must use the same width.
+
+**Notes:**
+- Repeater firmware only.
+- These commands require remote client context (they target the caller's ACL entry).
+- The path hash size is inferred from the hop hash width.
+- `outpath` overrides the primary direct route used for replies to the caller.
+- `direct` sets a zero-hop direct route for a caller reachable without repeaters.
+- `clear` forgets the current direct path and allows normal path discovery to repopulate it.
+- `flood` forces replies to use flood packets until the client logs in again.
 
 ---
 
@@ -1009,15 +1243,29 @@ region save
 
 **Default:** `off`
 
-**Note:** Output format:
-- `off` when the GPS hardware is disabled
-- `on, {active|deactivated}, {fix|no fix}, {sat count} sats` when the GPS hardware is enabled
+**Note:** `gps on` and `gps off` reply `ok`, or `gps toggle not found` when no
+GPS provider supports the toggle.
+
+**Output format:**
+- No provider: `Can't find GPS`.
+- GPS off: `off`.
+- GPS on: `on, active|deactivated, fix|no fix, <sat count> sats`.
 
 ---
 
 #### Sync this node's clock with GPS time
 **Usage:** 
 - `gps sync`
+
+---
+
+#### Show GPS provider diagnostics
+**Usage:** `gps diag`
+
+**Output:** `req:<0|1>` followed by provider-specific counters. The NMEA
+provider reports `en`, `ub` (UART bytes), `ua` (UART age), `ok`/`bad` (NMEA
+checksum results), `na` (NMEA age), `sat`, `fix`, `fa` (fix age), `bc` and
+`sc` (begin/stop calls).
 
 ---
 
@@ -1063,6 +1311,22 @@ region save
 - `key`: Sensor setting name
 - `value`: The value to set the sensor to
 
+**GPS read interval:** `sensor set gps_interval <seconds>` changes how often
+GPS data is read. Values above 0 are used as-is; `0` falls back to 1 second.
+The default is 1 second.
+
+---
+
+#### Show sensor bus and GPS pin diagnostics
+**Usage:** `sensor`
+
+**Output:**
+- The I2C bus and SDA/SCL pins, or `I2C GPIOs not defined`.
+- `GPS Serial: RX=<pin>, TX=<pin>. Configured` when GPS support is compiled in
+  and the pins are defined, otherwise `Not configured` or `GPS Serial not defined`.
+
+This is a diagnostic command. Use `sensor list` to list sensor values.
+
 ---
 
 ### Bridge (When bridge support is compiled in)
@@ -1080,7 +1344,8 @@ region save
 **Parameters:**
 - `state`: `on`|`off`
 
-**Default:** `off`
+**Default:** `on` in repeater bridge builds; `off` otherwise. An existing
+`/prefs.json` keeps its saved value.
 
 ---
 
@@ -1130,6 +1395,8 @@ region save
 **Parameters:**
 - `channel`: Channel number (1-14)
 
+**Default:** `1`
+
 ---
 
 #### Set the ESP-Now secret
@@ -1140,7 +1407,9 @@ region save
 **Parameters:**
 - `secret`: ESP-NOW bridge secret, up to 15 characters
 
-**Default:** Varies by board
+**Default:** `LVSITANOS` in repeater firmware; empty in room server, sensor and
+companion firmware until configured. Change it before deploying a bridge: the
+same secret must be configured on both ends, and the default is public.
 
 ---
 
