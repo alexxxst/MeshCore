@@ -83,9 +83,8 @@ The CPU is kept out of light sleep while USB CDC or WiFi is active
 The LNA is on by default. On V4.3, `set radio.fem.rxgain off` saves about
 13 mA at the cost of RX sensitivity; V4.2 (GC1109) does not expose that control.
 
-The classic ESP32 T-Beam BLE companions still use the stock Arduino core and
-only get the BLE timing below; they need a separate `BTDM` PM core. All BLE
-companions keep:
+The classic ESP32 T-Beam BLE companions are intentionally left on the stock
+Arduino core and only get the BLE timing below. All BLE companions keep:
 
 - advertising every 200 ms instead of the 20-40 ms Bluedroid default;
 - a 30 ms connection interval while the app is syncing and a 100 ms interval
@@ -142,5 +141,5 @@ current until that is wired up.
 ## Not implemented
 
 - RX duty cycle / sniff (radio stays in continuous RX).
-- BLE modem sleep for the classic ESP32 T-Beam companions (and C3/C6 variants).
+- BLE modem sleep for the classic ESP32 T-Beam companions (left stock by decision) and C3/C6 variants.
 - Automatic backward correction of a fast RTC.
