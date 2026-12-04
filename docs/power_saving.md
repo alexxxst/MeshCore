@@ -42,16 +42,47 @@ Bridge builds do not support `powersaving`.
 
 ### BLE companions
 
-ESP32 companions do not put the MCU to sleep in this tree: sleeping would stop
-the BLE controller. Their idle consumption is reduced by BLE timing instead:
+All ESP32 BLE companions keep the BLE stack active. The difference is whether
+the Arduino core can put the controller and CPU into modem sleep between
+events.
+
+`heltec_v4_companion_radio_ble` is built against a power-management Arduino
+core (Arduino 2.0.17 with `CONFIG_PM_ENABLE` and `CONFIG_BT_CTRL_MODEM_SLEEP`,
+published by IoTThinks) and enables it at boot:
+
+```cpp
+esp_bt_sleep_enable();
+esp_pm_configure({ .max_freq_mhz = 80, .min_freq_mhz = 10, .light_sleep_enable = true });
+```
+
+Measured on a V4.2 with WiFi off:
+
+| State | USB host attached | Data-less power source |
+|---|---:|---:|
+| BLE advertising, no phone | ~23-25 mA | ~18-20 mA |
+| BLE connected, idle | ~24 mA | ~18 mA |
+| BLE transfer | ~33 mA | - |
+
+With WiFi enabled the current rises as expected (~38-40 mA on V4.2 in the
+production build, where light sleep is held off for the whole WiFi session).
+The CPU is kept out of light sleep while USB CDC or WiFi is active
+(`ESP_PM_NO_LIGHT_SLEEP` lock); BLE modem sleep and frequency scaling still run.
+
+The LNA is on by default. On V4.3, `set radio.fem.rxgain off` saves about
+13 mA at the cost of RX sensitivity; V4.2 (GC1109) does not expose that control.
+
+Other ESP32 BLE companions still use the stock Arduino core. They keep the BLE
+timing below but do not get BLE modem sleep yet:
 
 - advertising every 200 ms instead of the 20-40 ms Bluedroid default;
 - a 30 ms connection interval while the app is syncing and a 100 ms interval
   with slave latency 2 after 5 seconds of link silence;
 - supervision timeouts kept inside Apple's accessory rules.
 
-Real ESP32 companion sleep needs an Arduino core with power management and BLE
-modem sleep enabled.
+The PM core is deliberately scoped to the V4 BLE companion environment; repeater
+and room-server targets keep the stock core. The environment pins the
+`framework-arduinoespressif32` package to the 2.0.17 power-management build with
+`platform_packages`.
 
 ### Measured example
 
@@ -98,5 +129,5 @@ current until that is wired up.
 ## Not implemented
 
 - RX duty cycle / sniff (radio stays in continuous RX).
-- MCU sleep for BLE companions on ESP32.
+- BLE modem sleep for ESP32 BLE companions other than the V4 environment.
 - Automatic backward correction of a fast RTC.

@@ -2,6 +2,11 @@
 #include <Mesh.h>
 #include "MyMesh.h"
 
+#ifdef COMPANION_PM
+#include <esp_pm.h>
+#include <esp_bt.h>
+#endif
+
 #if defined(ENABLE_WIFI_INTERFACE) && defined(ENABLE_ESP_MDNS)
 #define HAS_ESP_MDNS
 #include <ESPmDNS.h>
@@ -330,6 +335,25 @@ void setup() {
 #endif
 
   board.onBootComplete();
+
+#ifdef COMPANION_PM
+  // Standard ESP-IDF power management with BLE modem sleep. Without it the
+  // ESP32 BLE controller keeps the radio/PHY in a high-current state even when
+  // nothing is connected.
+  esp_err_t bt_err = esp_bt_sleep_enable();
+  if (bt_err != ESP_OK) {
+    MESH_DEBUG_PRINTLN("PM: esp_bt_sleep_enable failed: %d", (int)bt_err);
+  }
+  esp_pm_config_esp32s3_t pm_config = {
+    .max_freq_mhz = 80,
+    .min_freq_mhz = 10,
+    .light_sleep_enable = true
+  };
+  esp_err_t pm_err = esp_pm_configure(&pm_config);
+  if (pm_err != ESP_OK) {
+    MESH_DEBUG_PRINTLN("PM: esp_pm_configure failed: %d", (int)pm_err);
+  }
+#endif
 }
 
 // Work that must keep running even while the UI is blocked (e.g. by an e-ink refresh).
@@ -349,6 +373,38 @@ static void loopDuringDisplayRefresh() {
   active = true;
   loopCore();
   active = false;
+}
+#endif
+
+#ifdef COMPANION_PM
+// Light sleep stops the USB CDC console and can race with WiFi transfers.
+// Keep the CPU out of light sleep while either is active; BLE modem sleep and
+// frequency scaling still run. On battery with WiFi off the lock is released.
+static void updateCompanionPmLock() {
+  static esp_pm_lock_handle_t lock = NULL;
+  static bool held = false;
+
+  if (lock == NULL && esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "companion_no_ls", &lock) != ESP_OK) {
+    return;
+  }
+
+  bool keep_awake = false;
+#if defined(ARDUINO_USB_MODE) && ARDUINO_USB_MODE == 1
+  keep_awake = Serial.isPlugged();
+#elif defined(ARDUINO_USB_CDC_ON_BOOT) && ARDUINO_USB_CDC_ON_BOOT == 1
+  keep_awake = (bool)Serial;
+#endif
+#ifdef ENABLE_WIFI_INTERFACE
+  keep_awake = keep_awake || wifi_enabled;
+#endif
+
+  if (keep_awake && !held) {
+    esp_pm_lock_acquire(lock);
+    held = true;
+  } else if (!keep_awake && held) {
+    esp_pm_lock_release(lock);
+    held = false;
+  }
 }
 #endif
 
@@ -397,6 +453,13 @@ void loop() {
     #endif
       last_wifi_reconnect_attempt = millis();
     }
+  }
+#endif
+
+#ifdef COMPANION_PM
+  updateCompanionPmLock();
+  if (!the_mesh.hasPendingWork()) {
+    vTaskDelay(pdMS_TO_TICKS(10)); // let auto light sleep run
   }
 #endif
 }
