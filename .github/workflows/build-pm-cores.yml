@@ -11,12 +11,6 @@ permissions:
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feat/self-built-pm-core
-    paths:
-      - '.github/workflows/build-pm-cores.yml'
-      - 'arch/esp32/**'
 
 jobs:
   build-s3:
