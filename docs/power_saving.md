@@ -46,9 +46,9 @@ All ESP32 BLE companions keep the BLE stack active. The difference is whether
 the Arduino core can put the controller and CPU into modem sleep between
 events.
 
-`heltec_v4_companion_radio_ble` is built against a power-management Arduino
-core (Arduino 2.0.17 with `CONFIG_PM_ENABLE` and `CONFIG_BT_CTRL_MODEM_SLEEP`,
-published by IoTThinks) and enables it at boot:
+`heltec_v4_companion_radio_ble` is built against a self-hosted power-management
+Arduino core (Arduino 2.0.17 / ESP-IDF 4.4.7 with `CONFIG_PM_ENABLE` and
+`CONFIG_BT_CTRL_MODEM_SLEEP`) and enables it at boot:
 
 ```cpp
 esp_bt_sleep_enable();
@@ -80,8 +80,8 @@ timing below but do not get BLE modem sleep yet:
 - supervision timeouts kept inside Apple's accessory rules.
 
 The PM core is deliberately scoped to the V4 BLE companion environment; repeater
-and room-server targets keep the stock core. The environment pins the
-`framework-arduinoespressif32` package to the 2.0.17 power-management build with
+and room-server targets keep the stock core. The environment downloads the
+`pm-cores` release built by `.github/workflows/build-pm-cores.yml` with
 `platform_packages`.
 
 ### Measured example
