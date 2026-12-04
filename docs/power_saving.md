@@ -46,14 +46,26 @@ All ESP32 BLE companions keep the BLE stack active. The difference is whether
 the Arduino core can put the controller and CPU into modem sleep between
 events.
 
-`heltec_v4_companion_radio_ble` is built against a self-hosted power-management
+The ESP32-S3 companions are built against a self-hosted power-management
 Arduino core (Arduino 2.0.17 / ESP-IDF 4.4.7 with `CONFIG_PM_ENABLE` and
-`CONFIG_BT_CTRL_MODEM_SLEEP`) and enables it at boot:
+`CONFIG_BT_CTRL_MODEM_SLEEP`) and enable it at boot:
 
 ```cpp
 esp_bt_sleep_enable();
-esp_pm_configure({ .max_freq_mhz = 80, .min_freq_mhz = 10, .light_sleep_enable = true });
+esp_pm_configure({ .max_freq_mhz = 80, .min_freq_mhz = 10, .light_sleep_enable = ... });
 ```
+
+The list is `Heltec_v3_companion_radio_ble`, `heltec_v4_companion_radio_ble`,
+`Heltec_E213_companion_radio_ble`, `Heltec_E290_companion_ble`,
+`Heltec_Wireless_Paper_companion_radio_ble`, `ThinkNode_M5_companion_radio_ble`,
+`LilyGo_TBeam_1W_companion_radio_ble`, `MTL_1_companion_radio_ble` and
+`MTL_1_SX1268_companion_radio_ble`.
+
+`light_sleep_enable` is only true on boards with a HW USB CDC (currently the
+V4): that is where the USB console can be kept alive with a PM lock and the
+full light-sleep saving is available. USBCDC and UART boards keep BLE modem
+sleep and DFS but stay out of light sleep, so their serial console is not
+disturbed.
 
 Measured on a V4.2 with WiFi off:
 
@@ -71,16 +83,17 @@ The CPU is kept out of light sleep while USB CDC or WiFi is active
 The LNA is on by default. On V4.3, `set radio.fem.rxgain off` saves about
 13 mA at the cost of RX sensitivity; V4.2 (GC1109) does not expose that control.
 
-Other ESP32 BLE companions still use the stock Arduino core. They keep the BLE
-timing below but do not get BLE modem sleep yet:
+The classic ESP32 T-Beam BLE companions still use the stock Arduino core and
+only get the BLE timing below; they need a separate `BTDM` PM core. All BLE
+companions keep:
 
 - advertising every 200 ms instead of the 20-40 ms Bluedroid default;
 - a 30 ms connection interval while the app is syncing and a 100 ms interval
   with slave latency 2 after 5 seconds of link silence;
 - supervision timeouts kept inside Apple's accessory rules.
 
-The PM core is deliberately scoped to the V4 BLE companion environment; repeater
-and room-server targets keep the stock core. The environment downloads the
+The PM core is scoped to the companion environments above; repeater and
+room-server targets keep the stock core. The environments download the
 `pm-cores` release built by `.github/workflows/build-pm-cores.yml` with
 `platform_packages`.
 
@@ -129,5 +142,5 @@ current until that is wired up.
 ## Not implemented
 
 - RX duty cycle / sniff (radio stays in continuous RX).
-- BLE modem sleep for ESP32 BLE companions other than the V4 environment.
+- BLE modem sleep for the classic ESP32 T-Beam companions (and C3/C6 variants).
 - Automatic backward correction of a fast RTC.
