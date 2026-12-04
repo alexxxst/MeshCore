@@ -54,6 +54,10 @@ jobs:
           # Ubuntu 24.04 Python 3.12 has no stdlib distutils. setuptools 69
           # still exposes it, which is what the IDF 4.4 scripts import.
           python3 -m pip install --user --break-system-packages 'setuptools==69.5.1'
+          # The runner ships CMake 4.x, which removed compatibility with the
+          # CMake < 3.5 minimum in IDF 4.4's mbedtls. Pin a 3.x release for the
+          # core build and put it first in PATH.
+          python3 -m pip install --user --break-system-packages 'cmake==3.31.6'
           python3 -c "import distutils; print('distutils', distutils.__file__)"
 
       - name: Install stock PlatformIO framework
@@ -70,6 +74,8 @@ jobs:
       - name: Build ESP32-S3 PM core
         run: |
           set -euo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          cmake --version
           export PIO_PACKAGES="$HOME/.platformio/packages"
           df -h /
           bash arch/esp32/build-s3-pm-core.sh
