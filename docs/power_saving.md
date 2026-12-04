@@ -59,13 +59,14 @@ Measured on a V4.2 with WiFi off:
 
 | State | USB host attached | Data-less power source |
 |---|---:|---:|
-| BLE advertising, no phone | ~30 mA | ~18-20 mA |
-| BLE connected, idle | ~25 mA | ~18 mA |
+| BLE advertising, no phone | ~23-25 mA | ~18-20 mA |
+| BLE connected, idle | ~24 mA | ~18 mA |
 | BLE transfer | ~33 mA | - |
 
-With WiFi enabled the current rises as expected (~33-45 mA on V4.2). The CPU is
-kept out of light sleep while USB CDC or WiFi is active (`ESP_PM_NO_LIGHT_SLEEP`
-lock); BLE modem sleep and frequency scaling still run.
+With WiFi enabled the current rises as expected (~38-40 mA on V4.2 in the
+production build, where light sleep is held off for the whole WiFi session).
+The CPU is kept out of light sleep while USB CDC or WiFi is active
+(`ESP_PM_NO_LIGHT_SLEEP` lock); BLE modem sleep and frequency scaling still run.
 
 The LNA is on by default. On V4.3, `set radio.fem.rxgain off` saves about
 13 mA at the cost of RX sensitivity; V4.2 (GC1109) does not expose that control.
