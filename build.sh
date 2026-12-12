@@ -244,6 +244,7 @@ build_repeater_firmwares() {
   build_firmware "heltec_v4_repeater_bridge_espnow"
   build_firmware "MTL_1_repeater_bridge_espnow"
   build_firmware "MTL_1_SX1268_repeater_bridge_espnow"
+  build_firmware "Heltec_v3_repeater_bridge_espnow"
   build_firmware "Heltec_v3_repeater_bridge_rs232"
   build_firmware "MTL_1_repeater_bridge_rs232"
   build_firmware "heltec_v4_repeater_bridge_rs232"
